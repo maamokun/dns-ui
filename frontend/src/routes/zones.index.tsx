@@ -1,0 +1,311 @@
+import { useCallback, useEffect, useState } from 'react';
+import { createFileRoute, Link } from '@tanstack/react-router';
+import {
+  Alert,
+  Badge,
+  Box,
+  Button,
+  Flex,
+  Heading,
+  HStack,
+  Input,
+  Separator,
+  Spinner,
+  Table,
+  Text,
+  VStack,
+} from '@chakra-ui/react';
+import { Bell, Download, Plus, RefreshCw, Trash2 } from 'lucide-react';
+import { apiFetch, ApiError, Zone } from '../api/client';
+import { useAuth } from '../context/AuthContext';
+import { CreateZoneModal } from '../components/CreateZoneModal';
+
+export const Route = createFileRoute('/zones/')({
+  component: ZonesPage,
+});
+
+function ZonesPage() {
+  const { selectedServerId, session } = useAuth();
+  const [zones, setZones] = useState<Zone[]>([]);
+  const [loading, setLoading] = useState(false);
+  const [filter, setFilter] = useState('');
+  const [kindFilter, setKindFilter] = useState('ALL');
+  const [createOpen, setCreateOpen] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+  const [notice, setNotice] = useState<string | null>(null);
+
+  const canWrite = session?.user.role === 'admin' || session?.user.role === 'operator';
+
+  const loadZones = useCallback(async () => {
+    if (!selectedServerId) return;
+    setLoading(true);
+    setError(null);
+    try {
+      const list = await apiFetch<Zone[]>(`/servers/${selectedServerId}/zones`);
+      setZones(list);
+    } catch (err) {
+      setError(err instanceof ApiError ? err.message : 'ゾーン一覧の取得に失敗しました。');
+    } finally {
+      setLoading(false);
+    }
+  }, [selectedServerId]);
+
+  useEffect(() => {
+    void loadZones();
+  }, [loadZones]);
+
+  const handleCreateZone = async (payload: {
+    name: string;
+    kind: string;
+    nameservers: string[];
+    masters: string[];
+    soa_edit_api: string;
+    account?: string;
+  }) => {
+    await apiFetch(`/servers/${selectedServerId}/zones`, {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    });
+    setNotice(`ゾーン ${payload.name} を作成しました。`);
+    await loadZones();
+  };
+
+  const handleDeleteZone = async (zone: Zone) => {
+    if (!window.confirm(`ゾーン ${zone.name} を完全に削除しますか？\n(機密操作のため再認証が求められる場合があります)`)) {
+      return;
+    }
+    setError(null);
+    setNotice(null);
+    try {
+      await apiFetch(`/servers/${selectedServerId}/zones/${encodeURIComponent(zone.id)}`, {
+        method: 'DELETE',
+      });
+      setNotice(`ゾーン ${zone.name} を削除しました。`);
+      await loadZones();
+    } catch (err) {
+      setError(err instanceof ApiError ? err.message : 'ゾーン削除に失敗しました。');
+    }
+  };
+
+  const handleNotify = async (zone: Zone) => {
+    setError(null);
+    setNotice(null);
+    try {
+      const res = await apiFetch<{ result: string }>(
+        `/servers/${selectedServerId}/zones/${encodeURIComponent(zone.id)}/notify`,
+        { method: 'PUT' }
+      );
+      setNotice(`${zone.name}: ${res.result}`);
+    } catch (err) {
+      setError(err instanceof ApiError ? err.message : 'NOTIFY 送信に失敗しました。');
+    }
+  };
+
+  const handleAxfrRetrieve = async (zone: Zone) => {
+    setError(null);
+    setNotice(null);
+    try {
+      const res = await apiFetch<{ result: string }>(
+        `/servers/${selectedServerId}/zones/${encodeURIComponent(zone.id)}/axfr-retrieve`,
+        { method: 'PUT' }
+      );
+      setNotice(`${zone.name} (AXFR Retrieve): ${res.result}`);
+    } catch (err) {
+      setError(err instanceof ApiError ? err.message : 'AXFR Retrieve に失敗しました。');
+    }
+  };
+
+  const filtered = zones.filter((z) => {
+    if (kindFilter !== 'ALL' && z.kind !== kindFilter) return false;
+    if (filter.trim() && !z.name.toLowerCase().includes(filter.trim().toLowerCase())) {
+      return false;
+    }
+    return true;
+  });
+
+  return (
+    <VStack align="stretch" gap="6">
+      <Flex justify="space-between" align="flex-end" wrap="wrap" gap="3">
+        <Box>
+          <Heading as="h1" size="xl" color="#0F172A">
+            ゾーン管理
+          </Heading>
+          <Text fontSize="sm" color="#64748B" mt="0.5">
+            権威ゾーンの一覧・作成・NOTIFY・AXFR Retrieve を管理します
+          </Text>
+        </Box>
+        <HStack gap="2">
+          <Button variant="ghost" size="sm" onClick={loadZones} loading={loading}>
+            <RefreshCw size={14} /> 更新
+          </Button>
+          {canWrite && selectedServerId && (
+            <Button
+              id="create-zone-btn"
+              size="sm"
+              bg="#0F766E"
+              color="white"
+              _hover={{ bg: '#115E59' }}
+              onClick={() => setCreateOpen(true)}
+            >
+              <Plus size={14} /> 新規ゾーン作成
+            </Button>
+          )}
+        </HStack>
+      </Flex>
+
+      <Separator borderColor="#E2E8F0" />
+
+      {error && (
+        <Alert.Root status="error">
+          <Alert.Indicator />
+          <Alert.Title>{error}</Alert.Title>
+        </Alert.Root>
+      )}
+      {notice && (
+        <Alert.Root status="success">
+          <Alert.Indicator />
+          <Alert.Title>{notice}</Alert.Title>
+        </Alert.Root>
+      )}
+
+      <HStack gap="3" wrap="wrap">
+        <Input
+          id="zone-filter-input"
+          maxW="320px"
+          size="sm"
+          placeholder="ゾーン名で絞り込み..."
+          value={filter}
+          onChange={(e) => setFilter(e.target.value)}
+        />
+        <Box w="180px">
+          <select
+            className="select-native"
+            style={{ height: '32px', fontSize: '13px' }}
+            value={kindFilter}
+            onChange={(e) => setKindFilter(e.target.value)}
+          >
+            <option value="ALL">すべての種別</option>
+            <option value="Master">Master</option>
+            <option value="Native">Native</option>
+            <option value="Slave">Slave</option>
+          </select>
+        </Box>
+        <Text fontSize="xs" color="#64748B" ml="auto" className="mono">
+          {filtered.length} / {zones.length} zones
+        </Text>
+      </HStack>
+
+      {loading ? (
+        <Spinner size="sm" color="#0F766E" />
+      ) : (
+        <Box overflowX="auto">
+          <Table.Root size="sm">
+            <Table.Header>
+              <Table.Row>
+                <Table.ColumnHeader>ゾーン名</Table.ColumnHeader>
+                <Table.ColumnHeader>種別</Table.ColumnHeader>
+                <Table.ColumnHeader>SOA シリアル</Table.ColumnHeader>
+                <Table.ColumnHeader>Notified</Table.ColumnHeader>
+                <Table.ColumnHeader>DNSSEC</Table.ColumnHeader>
+                <Table.ColumnHeader>アカウント</Table.ColumnHeader>
+                <Table.ColumnHeader textAlign="right">アクション</Table.ColumnHeader>
+              </Table.Row>
+            </Table.Header>
+            <Table.Body>
+              {filtered.map((z) => (
+                <Table.Row key={z.id} _hover={{ bg: '#F8FAFC' }}>
+                  <Table.Cell className="mono" fontWeight="600">
+                    <Link
+                      to="/zones/$zoneId"
+                      params={{ zoneId: z.id }}
+                      style={{ color: '#0F766E' }}
+                    >
+                      {z.name}
+                    </Link>
+                  </Table.Cell>
+                  <Table.Cell>
+                    <Badge
+                      size="xs"
+                      colorPalette={
+                        z.kind === 'Master' ? 'teal' : z.kind === 'Slave' ? 'orange' : 'gray'
+                      }
+                    >
+                      {z.kind}
+                    </Badge>
+                  </Table.Cell>
+                  <Table.Cell className="mono" fontSize="xs">
+                    {z.serial}
+                  </Table.Cell>
+                  <Table.Cell className="mono" fontSize="xs" color="#64748B">
+                    {z.notified_serial || '—'}
+                  </Table.Cell>
+                  <Table.Cell>
+                    <Badge size="xs" colorPalette={z.dnssec ? 'green' : 'gray'}>
+                      {z.dnssec ? 'ON' : 'OFF'}
+                    </Badge>
+                  </Table.Cell>
+                  <Table.Cell fontSize="xs" color="#475569">
+                    {z.account || '—'}
+                  </Table.Cell>
+                  <Table.Cell textAlign="right">
+                    <HStack justify="flex-end" gap="1.5">
+                      <Link to="/zones/$zoneId" params={{ zoneId: z.id }}>
+                        <Button size="xs" variant="ghost" color="#0F766E">
+                          編集
+                        </Button>
+                      </Link>
+                      {canWrite && z.kind === 'Master' && (
+                        <Button
+                          size="xs"
+                          variant="ghost"
+                          title="セカンダリへ DNS NOTIFY を送信"
+                          onClick={() => handleNotify(z)}
+                        >
+                          <Bell size={13} />
+                        </Button>
+                      )}
+                      {canWrite && z.kind === 'Slave' && (
+                        <Button
+                          size="xs"
+                          variant="ghost"
+                          title="プライマリから AXFR Retrieve"
+                          onClick={() => handleAxfrRetrieve(z)}
+                        >
+                          <Download size={13} />
+                        </Button>
+                      )}
+                      {canWrite && (
+                        <Button
+                          size="xs"
+                          variant="ghost"
+                          colorPalette="red"
+                          title="ゾーン削除 (要再認証)"
+                          onClick={() => handleDeleteZone(z)}
+                        >
+                          <Trash2 size={13} />
+                        </Button>
+                      )}
+                    </HStack>
+                  </Table.Cell>
+                </Table.Row>
+              ))}
+              {filtered.length === 0 && (
+                <Table.Row>
+                  <Table.Cell colSpan={7} textAlign="center" py="8" color="#64748B">
+                    該当するゾーンがありません。
+                  </Table.Cell>
+                </Table.Row>
+              )}
+            </Table.Body>
+          </Table.Root>
+        </Box>
+      )}
+
+      <CreateZoneModal
+        open={createOpen}
+        onClose={() => setCreateOpen(false)}
+        onCreate={handleCreateZone}
+      />
+    </VStack>
+  );
+}

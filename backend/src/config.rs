@@ -1,0 +1,84 @@
+use std::env;
+
+#[derive(Debug, Clone)]
+pub struct AppConfig {
+    pub database_url: String,
+    pub bind_addr: String,
+    pub cookie_secure: bool,
+    pub encryption_key: [u8; 32],
+    pub session_idle_timeout_secs: i64,
+    pub session_absolute_timeout_secs: i64,
+    pub session_renewal_interval_secs: i64,
+    pub reauth_window_secs: i64,
+    pub allowed_origin: String,
+}
+
+impl AppConfig {
+    pub fn from_env() -> anyhow::Result<Self> {
+        let database_url = env::var("DATABASE_URL")
+            .unwrap_or_else(|_| "sqlite:./data/pdns_client.db".to_string());
+        let bind_addr = env::var("BIND_ADDR").unwrap_or_else(|_| "127.0.0.1:8080".to_string());
+        let cookie_secure = env::var("COOKIE_SECURE")
+            .map(|v| matches!(v.to_lowercase().as_str(), "1" | "true" | "yes"))
+            .unwrap_or(false);
+
+        let key_hex = env::var("ENCRYPTION_KEY").unwrap_or_else(|_| {
+            "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef".to_string()
+        });
+        let encryption_key = decode_hex_key(&key_hex)?;
+
+        let session_idle_timeout_secs = env::var("SESSION_IDLE_TIMEOUT_SECS")
+            .ok()
+            .and_then(|v| v.parse().ok())
+            .unwrap_or(1800); // 30 minutes
+        let session_absolute_timeout_secs = env::var("SESSION_ABSOLUTE_TIMEOUT_SECS")
+            .ok()
+            .and_then(|v| v.parse().ok())
+            .unwrap_or(28800); // 8 hours
+        let session_renewal_interval_secs = env::var("SESSION_RENEWAL_INTERVAL_SECS")
+            .ok()
+            .and_then(|v| v.parse().ok())
+            .unwrap_or(900); // 15 minutes
+        let reauth_window_secs = env::var("REAUTH_WINDOW_SECS")
+            .ok()
+            .and_then(|v| v.parse().ok())
+            .unwrap_or(300); // 5 minutes
+        let allowed_origin =
+            env::var("ALLOWED_ORIGIN").unwrap_or_else(|_| "http://localhost:5173".to_string());
+
+        Ok(Self {
+            database_url,
+            bind_addr,
+            cookie_secure,
+            encryption_key,
+            session_idle_timeout_secs,
+            session_absolute_timeout_secs,
+            session_renewal_interval_secs,
+            reauth_window_secs,
+            allowed_origin,
+        })
+    }
+
+    /// OWASP Session Management Cheat Sheet:
+    /// Generic cookie name without framework fingerprinting; uses `__Host-` prefix when Secure=true.
+    pub fn session_cookie_name(&self) -> &'static str {
+        if self.cookie_secure {
+            "__Host-sid"
+        } else {
+            "sid"
+        }
+    }
+}
+
+fn decode_hex_key(hex: &str) -> anyhow::Result<[u8; 32]> {
+    let trimmed = hex.trim();
+    if trimmed.len() != 64 {
+        anyhow::bail!("ENCRYPTION_KEY must be 64 hex characters (32 bytes)");
+    }
+    let mut out = [0u8; 32];
+    for i in 0..32 {
+        out[i] = u8::from_str_radix(&trimmed[i * 2..i * 2 + 2], 16)
+            .map_err(|_| anyhow::anyhow!("ENCRYPTION_KEY contains invalid hex characters"))?;
+    }
+    Ok(out)
+}

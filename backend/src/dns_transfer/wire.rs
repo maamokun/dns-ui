@@ -1,0 +1,1208 @@
+use base64::{engine::general_purpose::STANDARD, Engine as _};
+use chrono::Utc;
+use hmac::{Hmac, Mac};
+use rand::Rng;
+use serde::{Deserialize, Serialize};
+use sha1::Sha1;
+use sha2::{Sha256, Sha384, Sha512};
+use std::{
+    net::{Ipv4Addr, Ipv6Addr},
+    time::{Duration, Instant},
+};
+use subtle::ConstantTimeEq;
+use tokio::{
+    io::{AsyncReadExt, AsyncWriteExt},
+    net::TcpStream,
+    time::timeout,
+};
+
+use crate::error::{AppError, AppResult};
+
+pub const QTYPE_A: u16 = 1;
+pub const QTYPE_NS: u16 = 2;
+pub const QTYPE_CNAME: u16 = 5;
+pub const QTYPE_SOA: u16 = 6;
+pub const QTYPE_PTR: u16 = 12;
+pub const QTYPE_HINFO: u16 = 13;
+pub const QTYPE_MX: u16 = 15;
+pub const QTYPE_TXT: u16 = 16;
+pub const QTYPE_AAAA: u16 = 28;
+pub const QTYPE_SRV: u16 = 33;
+pub const QTYPE_DS: u16 = 43;
+pub const QTYPE_SSHFP: u16 = 44;
+pub const QTYPE_RRSIG: u16 = 46;
+pub const QTYPE_NSEC: u16 = 47;
+pub const QTYPE_DNSKEY: u16 = 48;
+pub const QTYPE_NSEC3: u16 = 50;
+pub const QTYPE_TLSA: u16 = 52;
+pub const QTYPE_TSIG: u16 = 250;
+pub const QTYPE_IXFR: u16 = 251;
+pub const QTYPE_AXFR: u16 = 252;
+pub const QTYPE_CAA: u16 = 257;
+
+pub const CLASS_IN: u16 = 1;
+pub const CLASS_ANY: u16 = 255;
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct TsigConfig {
+    pub name: String,
+    pub algorithm: String,
+    pub secret_base64: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct TransferRecord {
+    pub name: String,
+    pub rtype: String,
+    pub rtype_code: u16,
+    pub class: String,
+    pub ttl: u32,
+    pub content: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct SoaData {
+    pub mname: String,
+    pub rname: String,
+    pub serial: u32,
+    pub refresh: u32,
+    pub retry: u32,
+    pub expire: u32,
+    pub minimum: u32,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct IxfrSequence {
+    pub from_serial: u32,
+    pub to_serial: u32,
+    pub deleted: Vec<TransferRecord>,
+    pub added: Vec<TransferRecord>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct AxfrResult {
+    pub zone: String,
+    pub soa_serial: Option<u32>,
+    pub records: Vec<TransferRecord>,
+    pub messages_received: usize,
+    pub tsig_verified: bool,
+    pub duration_ms: i64,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct IxfrResult {
+    pub zone: String,
+    pub client_serial: u32,
+    pub server_serial: Option<u32>,
+    pub status: String, // "success" | "up_to_date"
+    pub fallback_to_axfr: bool,
+    pub sequences: Vec<IxfrSequence>,
+    pub added: Vec<TransferRecord>,
+    pub removed: Vec<TransferRecord>,
+    /// Populated when the server falls back to a full AXFR response per RFC 1995
+    pub full_records: Vec<TransferRecord>,
+    pub messages_received: usize,
+    pub tsig_verified: bool,
+    pub duration_ms: i64,
+}
+
+/// Encodes a domain name into canonical DNS wire format (no compression).
+pub fn encode_dns_name(name: &str) -> AppResult<Vec<u8>> {
+    let trimmed = name.trim();
+    if trimmed.is_empty() || trimmed == "." {
+        return Ok(vec![0]);
+    }
+    let stripped = trimmed.trim_end_matches('.');
+    let mut out = Vec::with_capacity(stripped.len() + 2);
+    for label in stripped.split('.') {
+        if label.is_empty() || label.len() > 63 {
+            return Err(AppError::BadRequest(format!(
+                "Invalid DNS label '{}' in '{}'",
+                label, name
+            )));
+        }
+        out.push(label.len() as u8);
+        out.extend_from_slice(label.as_bytes());
+    }
+    out.push(0);
+    Ok(out)
+}
+
+/// Canonical lowercase wire-format DNS name (RFC 2845 / RFC 4034).
+pub fn encode_canonical_name(name: &str) -> AppResult<Vec<u8>> {
+    encode_dns_name(&name.to_ascii_lowercase())
+}
+
+/// Decodes a DNS name from `packet` starting at `offset`, supporting RFC 1035 compression pointers.
+pub fn decode_dns_name(packet: &[u8], offset: usize) -> AppResult<(String, usize)> {
+    let mut labels = Vec::new();
+    let mut pos = offset;
+    let mut jumped = false;
+    let mut return_offset = offset;
+    let mut jumps = 0u8;
+
+    loop {
+        if pos >= packet.len() {
+            return Err(AppError::DnsTransfer(
+                "Truncated DNS name in wire packet".to_string(),
+            ));
+        }
+        let len = packet[pos];
+        if len == 0 {
+            if !jumped {
+                return_offset = pos + 1;
+            }
+            break;
+        }
+        if (len & 0xC0) == 0xC0 {
+            if pos + 1 >= packet.len() {
+                return Err(AppError::DnsTransfer(
+                    "Truncated DNS compression pointer".to_string(),
+                ));
+            }
+            let ptr = (((len & 0x3F) as usize) << 8) | (packet[pos + 1] as usize);
+            if !jumped {
+                return_offset = pos + 2;
+                jumped = true;
+            }
+            pos = ptr;
+            jumps += 1;
+            if jumps > 64 {
+                return Err(AppError::DnsTransfer(
+                    "DNS compression pointer loop detected".to_string(),
+                ));
+            }
+            continue;
+        }
+        if (len & 0xC0) != 0 {
+            return Err(AppError::DnsTransfer(format!(
+                "Invalid DNS label length byte 0x{:02x}",
+                len
+            )));
+        }
+        let end = pos + 1 + (len as usize);
+        if end > packet.len() {
+            return Err(AppError::DnsTransfer(
+                "DNS label extends past end of packet".to_string(),
+            ));
+        }
+        let label = String::from_utf8_lossy(&packet[pos + 1..end]).into_owned();
+        labels.push(label);
+        pos = end;
+    }
+
+    let fqdn = if labels.is_empty() {
+        ".".to_string()
+    } else {
+        format!("{}.", labels.join("."))
+    };
+    Ok((fqdn, return_offset))
+}
+
+pub fn rtype_name(code: u16) -> String {
+    match code {
+        QTYPE_A => "A".to_string(),
+        QTYPE_NS => "NS".to_string(),
+        QTYPE_CNAME => "CNAME".to_string(),
+        QTYPE_SOA => "SOA".to_string(),
+        QTYPE_PTR => "PTR".to_string(),
+        QTYPE_HINFO => "HINFO".to_string(),
+        QTYPE_MX => "MX".to_string(),
+        QTYPE_TXT => "TXT".to_string(),
+        QTYPE_AAAA => "AAAA".to_string(),
+        QTYPE_SRV => "SRV".to_string(),
+        QTYPE_DS => "DS".to_string(),
+        QTYPE_SSHFP => "SSHFP".to_string(),
+        QTYPE_RRSIG => "RRSIG".to_string(),
+        QTYPE_NSEC => "NSEC".to_string(),
+        QTYPE_DNSKEY => "DNSKEY".to_string(),
+        QTYPE_NSEC3 => "NSEC3".to_string(),
+        QTYPE_TLSA => "TLSA".to_string(),
+        QTYPE_TSIG => "TSIG".to_string(),
+        QTYPE_IXFR => "IXFR".to_string(),
+        QTYPE_AXFR => "AXFR".to_string(),
+        QTYPE_CAA => "CAA".to_string(),
+        other => format!("TYPE{}", other),
+    }
+}
+
+fn rcode_description(rcode: u16) -> &'static str {
+    match rcode {
+        0 => "NOERROR",
+        1 => "FORMERR (Format Error)",
+        2 => "SERVFAIL (Server Failure)",
+        3 => "NXDOMAIN (Non-Existent Domain)",
+        4 => "NOTIMP (Not Implemented)",
+        5 => "REFUSED (Transfer Refused — check ALLOW-AXFR-FROM / TSIG)",
+        9 => "NOTAUTH (Not Authoritative / TSIG Bad Signature)",
+        _ => "UNKNOWN_RCODE",
+    }
+}
+
+fn normalize_tsig_algorithm(alg: &str) -> String {
+    let lower = alg.trim().to_ascii_lowercase();
+    let base = lower.trim_end_matches('.');
+    match base {
+        "hmac-sha256" => "hmac-sha256.".to_string(),
+        "hmac-sha384" => "hmac-sha384.".to_string(),
+        "hmac-sha512" => "hmac-sha512.".to_string(),
+        "hmac-sha1" => "hmac-sha1.".to_string(),
+        other => format!("{}.", other),
+    }
+}
+
+fn compute_tsig_mac(alg: &str, key_bytes: &[u8], data: &[u8]) -> AppResult<Vec<u8>> {
+    let norm = normalize_tsig_algorithm(alg);
+    match norm.as_str() {
+        "hmac-sha256." => {
+            let mut mac = Hmac::<Sha256>::new_from_slice(key_bytes)
+                .map_err(|_| AppError::BadRequest("Invalid TSIG key".to_string()))?;
+            mac.update(data);
+            Ok(mac.finalize().into_bytes().to_vec())
+        }
+        "hmac-sha384." => {
+            let mut mac = Hmac::<Sha384>::new_from_slice(key_bytes)
+                .map_err(|_| AppError::BadRequest("Invalid TSIG key".to_string()))?;
+            mac.update(data);
+            Ok(mac.finalize().into_bytes().to_vec())
+        }
+        "hmac-sha512." => {
+            let mut mac = Hmac::<Sha512>::new_from_slice(key_bytes)
+                .map_err(|_| AppError::BadRequest("Invalid TSIG key".to_string()))?;
+            mac.update(data);
+            Ok(mac.finalize().into_bytes().to_vec())
+        }
+        "hmac-sha1." => {
+            let mut mac = Hmac::<Sha1>::new_from_slice(key_bytes)
+                .map_err(|_| AppError::BadRequest("Invalid TSIG key".to_string()))?;
+            mac.update(data);
+            Ok(mac.finalize().into_bytes().to_vec())
+        }
+        other => Err(AppError::BadRequest(format!(
+            "Unsupported TSIG algorithm '{}'. Supported: hmac-sha256, hmac-sha384, hmac-sha512, hmac-sha1.",
+            other
+        ))),
+    }
+}
+
+/// Appends an RFC 2845 TSIG RR to a DNS message and returns the computed MAC.
+pub fn sign_message_tsig(msg: &mut Vec<u8>, tsig: &TsigConfig) -> AppResult<Vec<u8>> {
+    if msg.len() < 12 {
+        return Err(AppError::DnsTransfer("DNS message too short for TSIG".to_string()));
+    }
+    let key_bytes = STANDARD
+        .decode(tsig.secret_base64.trim())
+        .map_err(|_| AppError::BadRequest("TSIG secret must be valid Base64.".to_string()))?;
+
+    let canonical_key = encode_canonical_name(&tsig.name)?;
+    let alg_name = normalize_tsig_algorithm(&tsig.algorithm);
+    let canonical_alg = encode_canonical_name(&alg_name)?;
+    let now_secs = Utc::now().timestamp() as u64;
+    let fudge: u16 = 300;
+    let orig_id = u16::from_be_bytes([msg[0], msg[1]]);
+
+    // TSIG signing input: raw unsigned message + TSIG variables
+    let mut to_sign = Vec::with_capacity(msg.len() + 64);
+    to_sign.extend_from_slice(msg);
+    to_sign.extend_from_slice(&canonical_key);
+    to_sign.extend_from_slice(&CLASS_ANY.to_be_bytes());
+    to_sign.extend_from_slice(&0u32.to_be_bytes()); // TTL = 0
+    to_sign.extend_from_slice(&canonical_alg);
+    // 48-bit time signed
+    to_sign.extend_from_slice(&((now_secs >> 32) as u16).to_be_bytes());
+    to_sign.extend_from_slice(&(now_secs as u32).to_be_bytes());
+    to_sign.extend_from_slice(&fudge.to_be_bytes());
+    to_sign.extend_from_slice(&0u16.to_be_bytes()); // error = 0
+    to_sign.extend_from_slice(&0u16.to_be_bytes()); // other_len = 0
+
+    let mac = compute_tsig_mac(&alg_name, &key_bytes, &to_sign)?;
+
+    // Build TSIG RDATA
+    let mut rdata = Vec::with_capacity(canonical_alg.len() + 16 + mac.len());
+    rdata.extend_from_slice(&canonical_alg);
+    rdata.extend_from_slice(&((now_secs >> 32) as u16).to_be_bytes());
+    rdata.extend_from_slice(&(now_secs as u32).to_be_bytes());
+    rdata.extend_from_slice(&fudge.to_be_bytes());
+    rdata.extend_from_slice(&(mac.len() as u16).to_be_bytes());
+    rdata.extend_from_slice(&mac);
+    rdata.extend_from_slice(&orig_id.to_be_bytes());
+    rdata.extend_from_slice(&0u16.to_be_bytes()); // error
+    rdata.extend_from_slice(&0u16.to_be_bytes()); // other len
+
+    // Increment ARCOUNT in header
+    let arcount = u16::from_be_bytes([msg[10], msg[11]]);
+    msg[10..12].copy_from_slice(&(arcount + 1).to_be_bytes());
+
+    // Append TSIG RR
+    msg.extend_from_slice(&canonical_key);
+    msg.extend_from_slice(&QTYPE_TSIG.to_be_bytes());
+    msg.extend_from_slice(&CLASS_ANY.to_be_bytes());
+    msg.extend_from_slice(&0u32.to_be_bytes());
+    msg.extend_from_slice(&(rdata.len() as u16).to_be_bytes());
+    msg.extend_from_slice(&rdata);
+
+    Ok(mac)
+}
+
+#[derive(Debug)]
+struct ParsedTsig {
+    key_name: String,
+    algorithm: String,
+    time_signed: u64,
+    fudge: u16,
+    mac: Vec<u8>,
+    original_id: u16,
+    error: u16,
+    other_data: Vec<u8>,
+    rr_start_offset: usize,
+}
+
+#[derive(Debug)]
+struct ParsedMessage {
+    rcode: u16,
+    answers: Vec<(TransferRecord, Option<SoaData>)>,
+    tsig: Option<ParsedTsig>,
+}
+
+fn decode_rdata(
+    packet: &[u8],
+    rtype: u16,
+    rd_offset: usize,
+    rdlength: usize,
+) -> AppResult<(String, Option<SoaData>)> {
+    let rd_end = rd_offset + rdlength;
+    if rd_end > packet.len() {
+        return Err(AppError::DnsTransfer(
+            "Truncated RDATA in DNS response".to_string(),
+        ));
+    }
+    let slice = &packet[rd_offset..rd_end];
+
+    match rtype {
+        QTYPE_A if rdlength == 4 => {
+            let ip = Ipv4Addr::new(slice[0], slice[1], slice[2], slice[3]);
+            Ok((ip.to_string(), None))
+        }
+        QTYPE_AAAA if rdlength == 16 => {
+            let mut arr = [0u8; 16];
+            arr.copy_from_slice(slice);
+            let ip = Ipv6Addr::from(arr);
+            Ok((ip.to_string(), None))
+        }
+        QTYPE_NS | QTYPE_CNAME | QTYPE_PTR => {
+            let (target, _) = decode_dns_name(packet, rd_offset)?;
+            Ok((target, None))
+        }
+        QTYPE_MX if rdlength >= 3 => {
+            let pref = u16::from_be_bytes([slice[0], slice[1]]);
+            let (exchange, _) = decode_dns_name(packet, rd_offset + 2)?;
+            Ok((format!("{} {}", pref, exchange), None))
+        }
+        QTYPE_SOA => {
+            let (mname, next) = decode_dns_name(packet, rd_offset)?;
+            let (rname, next) = decode_dns_name(packet, next)?;
+            if next + 20 > rd_end {
+                return Err(AppError::DnsTransfer("Truncated SOA record".to_string()));
+            }
+            let serial = u32::from_be_bytes(packet[next..next + 4].try_into().unwrap());
+            let refresh = u32::from_be_bytes(packet[next + 4..next + 8].try_into().unwrap());
+            let retry = u32::from_be_bytes(packet[next + 8..next + 12].try_into().unwrap());
+            let expire = u32::from_be_bytes(packet[next + 12..next + 16].try_into().unwrap());
+            let minimum = u32::from_be_bytes(packet[next + 16..next + 20].try_into().unwrap());
+            let soa = SoaData {
+                mname: mname.clone(),
+                rname: rname.clone(),
+                serial,
+                refresh,
+                retry,
+                expire,
+                minimum,
+            };
+            let content = format!(
+                "{} {} {} {} {} {} {}",
+                mname, rname, serial, refresh, retry, expire, minimum
+            );
+            Ok((content, Some(soa)))
+        }
+        QTYPE_TXT => {
+            let mut parts = Vec::new();
+            let mut pos = 0;
+            while pos < slice.len() {
+                let slen = slice[pos] as usize;
+                pos += 1;
+                if pos + slen > slice.len() {
+                    break;
+                }
+                let txt = String::from_utf8_lossy(&slice[pos..pos + slen]);
+                let escaped = txt.replace('\\', "\\\\").replace('"', "\\\"");
+                parts.push(format!("\"{}\"", escaped));
+                pos += slen;
+            }
+            Ok((parts.join(" "), None))
+        }
+        QTYPE_SRV if rdlength >= 7 => {
+            let priority = u16::from_be_bytes([slice[0], slice[1]]);
+            let weight = u16::from_be_bytes([slice[2], slice[3]]);
+            let port = u16::from_be_bytes([slice[4], slice[5]]);
+            let (target, _) = decode_dns_name(packet, rd_offset + 6)?;
+            Ok((format!("{} {} {} {}", priority, weight, port, target), None))
+        }
+        QTYPE_CAA if rdlength >= 2 => {
+            let flags = slice[0];
+            let tag_len = slice[1] as usize;
+            if 2 + tag_len <= slice.len() {
+                let tag = String::from_utf8_lossy(&slice[2..2 + tag_len]);
+                let val = String::from_utf8_lossy(&slice[2 + tag_len..]);
+                Ok((format!("{} {} \"{}\"", flags, tag, val), None))
+            } else {
+                Ok((format_rfc3597(slice), None))
+            }
+        }
+        QTYPE_DS if rdlength >= 4 => {
+            let key_tag = u16::from_be_bytes([slice[0], slice[1]]);
+            let alg = slice[2];
+            let digest_type = slice[3];
+            let digest = hex_upper(&slice[4..]);
+            Ok((format!("{} {} {} {}", key_tag, alg, digest_type, digest), None))
+        }
+        QTYPE_DNSKEY if rdlength >= 4 => {
+            let flags = u16::from_be_bytes([slice[0], slice[1]]);
+            let proto = slice[2];
+            let alg = slice[3];
+            let pubkey = STANDARD.encode(&slice[4..]);
+            Ok((format!("{} {} {} {}", flags, proto, alg, pubkey), None))
+        }
+        QTYPE_TLSA if rdlength >= 3 => {
+            let usage = slice[0];
+            let selector = slice[1];
+            let matching = slice[2];
+            let cert_data = hex_upper(&slice[3..]);
+            Ok((
+                format!("{} {} {} {}", usage, selector, matching, cert_data),
+                None,
+            ))
+        }
+        QTYPE_SSHFP if rdlength >= 2 => {
+            let alg = slice[0];
+            let fp_type = slice[1];
+            let fp = hex_upper(&slice[2..]);
+            Ok((format!("{} {} {}", alg, fp_type, fp), None))
+        }
+        _ => Ok((format_rfc3597(slice), None)),
+    }
+}
+
+fn hex_upper(bytes: &[u8]) -> String {
+    let mut s = String::with_capacity(bytes.len() * 2);
+    for b in bytes {
+        use std::fmt::Write;
+        let _ = write!(&mut s, "{:02X}", b);
+    }
+    s
+}
+
+fn format_rfc3597(bytes: &[u8]) -> String {
+    format!("\\# {} {}", bytes.len(), hex_upper(bytes))
+}
+
+fn parse_tsig_rdata(
+    packet: &[u8],
+    key_name: String,
+    rd_offset: usize,
+    rdlength: usize,
+    rr_start_offset: usize,
+) -> AppResult<ParsedTsig> {
+    let rd_end = rd_offset + rdlength;
+    if rd_end > packet.len() {
+        return Err(AppError::DnsTransfer("Truncated TSIG RDATA".to_string()));
+    }
+    let (algorithm, mut pos) = decode_dns_name(packet, rd_offset)?;
+    if pos + 10 > rd_end {
+        return Err(AppError::DnsTransfer("Truncated TSIG timestamps".to_string()));
+    }
+    let time_hi = u16::from_be_bytes([packet[pos], packet[pos + 1]]) as u64;
+    let time_lo = u32::from_be_bytes(packet[pos + 2..pos + 6].try_into().unwrap()) as u64;
+    let time_signed = (time_hi << 32) | time_lo;
+    let fudge = u16::from_be_bytes([packet[pos + 6], packet[pos + 7]]);
+    let mac_len = u16::from_be_bytes([packet[pos + 8], packet[pos + 9]]) as usize;
+    pos += 10;
+
+    if pos + mac_len + 6 > rd_end {
+        return Err(AppError::DnsTransfer("Truncated TSIG MAC".to_string()));
+    }
+    let mac = packet[pos..pos + mac_len].to_vec();
+    pos += mac_len;
+
+    let original_id = u16::from_be_bytes([packet[pos], packet[pos + 1]]);
+    let error = u16::from_be_bytes([packet[pos + 2], packet[pos + 3]]);
+    let other_len = u16::from_be_bytes([packet[pos + 4], packet[pos + 5]]) as usize;
+    pos += 6;
+    if pos + other_len > rd_end {
+        return Err(AppError::DnsTransfer("Truncated TSIG other data".to_string()));
+    }
+    let other_data = packet[pos..pos + other_len].to_vec();
+
+    Ok(ParsedTsig {
+        key_name,
+        algorithm,
+        time_signed,
+        fudge,
+        mac,
+        original_id,
+        error,
+        other_data,
+        rr_start_offset,
+    })
+}
+
+fn parse_message(packet: &[u8]) -> AppResult<ParsedMessage> {
+    if packet.len() < 12 {
+        return Err(AppError::DnsTransfer(
+            "DNS TCP message shorter than 12-byte header".to_string(),
+        ));
+    }
+    let flags = u16::from_be_bytes([packet[2], packet[3]]);
+    let rcode = flags & 0x000F;
+    let qdcount = u16::from_be_bytes([packet[4], packet[5]]);
+    let ancount = u16::from_be_bytes([packet[6], packet[7]]);
+    let nscount = u16::from_be_bytes([packet[8], packet[9]]);
+    let arcount = u16::from_be_bytes([packet[10], packet[11]]);
+
+    let mut pos = 12;
+
+    // Skip Question section
+    for _ in 0..qdcount {
+        let (_, next) = decode_dns_name(packet, pos)?;
+        if next + 4 > packet.len() {
+            return Err(AppError::DnsTransfer("Truncated DNS question".to_string()));
+        }
+        pos = next + 4;
+    }
+
+    // Parse Answer section
+    let mut answers = Vec::with_capacity(ancount as usize);
+    for _ in 0..ancount {
+        let (name, next) = decode_dns_name(packet, pos)?;
+        if next + 10 > packet.len() {
+            return Err(AppError::DnsTransfer("Truncated Answer RR header".to_string()));
+        }
+        let rtype = u16::from_be_bytes([packet[next], packet[next + 1]]);
+        let class = u16::from_be_bytes([packet[next + 2], packet[next + 3]]);
+        let ttl = u32::from_be_bytes(packet[next + 4..next + 8].try_into().unwrap());
+        let rdlength = u16::from_be_bytes([packet[next + 8], packet[next + 9]]) as usize;
+        let rd_offset = next + 10;
+        let (content, soa) = decode_rdata(packet, rtype, rd_offset, rdlength)?;
+        pos = rd_offset + rdlength;
+
+        answers.push((
+            TransferRecord {
+                name,
+                rtype: rtype_name(rtype),
+                rtype_code: rtype,
+                class: if class == CLASS_IN {
+                    "IN".to_string()
+                } else {
+                    format!("CLASS{}", class)
+                },
+                ttl,
+                content,
+            },
+            soa,
+        ));
+    }
+
+    // Skip Authority section
+    for _ in 0..nscount {
+        let (_, next) = decode_dns_name(packet, pos)?;
+        if next + 10 > packet.len() {
+            return Err(AppError::DnsTransfer("Truncated Authority RR".to_string()));
+        }
+        let rdlength = u16::from_be_bytes([packet[next + 8], packet[next + 9]]) as usize;
+        pos = next + 10 + rdlength;
+    }
+
+    // Parse Additional section looking for TSIG RR
+    let mut tsig = None;
+    for _ in 0..arcount {
+        let rr_start = pos;
+        let (name, next) = decode_dns_name(packet, pos)?;
+        if next + 10 > packet.len() {
+            return Err(AppError::DnsTransfer("Truncated Additional RR".to_string()));
+        }
+        let rtype = u16::from_be_bytes([packet[next], packet[next + 1]]);
+        let rdlength = u16::from_be_bytes([packet[next + 8], packet[next + 9]]) as usize;
+        let rd_offset = next + 10;
+        if rtype == QTYPE_TSIG {
+            tsig = Some(parse_tsig_rdata(packet, name, rd_offset, rdlength, rr_start)?);
+        }
+        pos = rd_offset + rdlength;
+    }
+
+    Ok(ParsedMessage {
+        rcode,
+        answers,
+        tsig,
+    })
+}
+
+fn verify_tsig_response(
+    raw_packet: &[u8],
+    parsed_tsig: &ParsedTsig,
+    tsig_cfg: &TsigConfig,
+    prior_mac: &[u8],
+    is_first_response: bool,
+) -> AppResult<Vec<u8>> {
+    if parsed_tsig.error != 0 {
+        return Err(AppError::DnsTransfer(format!(
+            "TSIG error returned by server (code {})",
+            parsed_tsig.error
+        )));
+    }
+    let key_bytes = STANDARD
+        .decode(tsig_cfg.secret_base64.trim())
+        .map_err(|_| AppError::BadRequest("Invalid TSIG base64 secret".to_string()))?;
+
+    // Check clock skew within fudge
+    let now = Utc::now().timestamp() as u64;
+    let diff = now.abs_diff(parsed_tsig.time_signed);
+    if diff > parsed_tsig.fudge as u64 {
+        return Err(AppError::DnsTransfer(
+            "TSIG BADTIME: server clock skew exceeds fudge window".to_string(),
+        ));
+    }
+
+    // Reconstruct unsigned packet (strip TSIG RR and decrement ARCOUNT, restore original_id)
+    let mut unsigned = raw_packet[..parsed_tsig.rr_start_offset].to_vec();
+    unsigned[0..2].copy_from_slice(&parsed_tsig.original_id.to_be_bytes());
+    let arcount = u16::from_be_bytes([unsigned[10], unsigned[11]]);
+    if arcount > 0 {
+        unsigned[10..12].copy_from_slice(&(arcount - 1).to_be_bytes());
+    }
+
+    let mut to_sign = Vec::with_capacity(prior_mac.len() + unsigned.len() + 64);
+    to_sign.extend_from_slice(&(prior_mac.len() as u16).to_be_bytes());
+    to_sign.extend_from_slice(prior_mac);
+    to_sign.extend_from_slice(&unsigned);
+
+    if is_first_response {
+        let canonical_key = encode_canonical_name(&parsed_tsig.key_name)?;
+        let canonical_alg = encode_canonical_name(&parsed_tsig.algorithm)?;
+        to_sign.extend_from_slice(&canonical_key);
+        to_sign.extend_from_slice(&CLASS_ANY.to_be_bytes());
+        to_sign.extend_from_slice(&0u32.to_be_bytes());
+        to_sign.extend_from_slice(&canonical_alg);
+        to_sign.extend_from_slice(&((parsed_tsig.time_signed >> 32) as u16).to_be_bytes());
+        to_sign.extend_from_slice(&(parsed_tsig.time_signed as u32).to_be_bytes());
+        to_sign.extend_from_slice(&parsed_tsig.fudge.to_be_bytes());
+        to_sign.extend_from_slice(&parsed_tsig.error.to_be_bytes());
+        to_sign.extend_from_slice(&(parsed_tsig.other_data.len() as u16).to_be_bytes());
+        to_sign.extend_from_slice(&parsed_tsig.other_data);
+    } else {
+        // Subsequent TCP TSIG messages chain only time_signed + fudge (RFC 8945 Section 5.3.1)
+        to_sign.extend_from_slice(&((parsed_tsig.time_signed >> 32) as u16).to_be_bytes());
+        to_sign.extend_from_slice(&(parsed_tsig.time_signed as u32).to_be_bytes());
+        to_sign.extend_from_slice(&parsed_tsig.fudge.to_be_bytes());
+    }
+
+    let expected = compute_tsig_mac(&parsed_tsig.algorithm, &key_bytes, &to_sign)?;
+    let ok = expected.len() == parsed_tsig.mac.len()
+        && bool::from(expected.as_slice().ct_eq(parsed_tsig.mac.as_slice()));
+    if !ok {
+        return Err(AppError::DnsTransfer(
+            "TSIG signature verification failed (BADSIG)".to_string(),
+        ));
+    }
+
+    Ok(parsed_tsig.mac.clone())
+}
+
+fn build_axfr_query(zone: &str) -> AppResult<Vec<u8>> {
+    let txid: u16 = rand::thread_rng().gen();
+    let mut msg = Vec::with_capacity(64);
+    msg.extend_from_slice(&txid.to_be_bytes());
+    msg.extend_from_slice(&0x0000u16.to_be_bytes()); // standard query
+    msg.extend_from_slice(&1u16.to_be_bytes()); // QDCOUNT = 1
+    msg.extend_from_slice(&0u16.to_be_bytes()); // ANCOUNT = 0
+    msg.extend_from_slice(&0u16.to_be_bytes()); // NSCOUNT = 0
+    msg.extend_from_slice(&0u16.to_be_bytes()); // ARCOUNT = 0
+    msg.extend_from_slice(&encode_dns_name(zone)?);
+    msg.extend_from_slice(&QTYPE_AXFR.to_be_bytes());
+    msg.extend_from_slice(&CLASS_IN.to_be_bytes());
+    Ok(msg)
+}
+
+/// Builds an RFC 1995 IXFR query with the client's current SOA serial in the Authority section (NSCOUNT=1).
+fn build_ixfr_query(zone: &str, client_serial: u32) -> AppResult<Vec<u8>> {
+    let txid: u16 = rand::thread_rng().gen();
+    let qname = encode_dns_name(zone)?;
+    let mut msg = Vec::with_capacity(96);
+    msg.extend_from_slice(&txid.to_be_bytes());
+    msg.extend_from_slice(&0x0000u16.to_be_bytes());
+    msg.extend_from_slice(&1u16.to_be_bytes()); // QDCOUNT = 1
+    msg.extend_from_slice(&0u16.to_be_bytes()); // ANCOUNT = 0
+    msg.extend_from_slice(&1u16.to_be_bytes()); // NSCOUNT = 1 (client SOA per RFC 1995)
+    msg.extend_from_slice(&0u16.to_be_bytes()); // ARCOUNT = 0
+
+    // Question section: <zone> IN IXFR
+    msg.extend_from_slice(&qname);
+    msg.extend_from_slice(&QTYPE_IXFR.to_be_bytes());
+    msg.extend_from_slice(&CLASS_IN.to_be_bytes());
+
+    // Authority section: <zone> 0 IN SOA . . <client_serial> 0 0 0 0
+    let mut soa_rdata = Vec::with_capacity(22);
+    soa_rdata.push(0); // mname "."
+    soa_rdata.push(0); // rname "."
+    soa_rdata.extend_from_slice(&client_serial.to_be_bytes());
+    soa_rdata.extend_from_slice(&0u32.to_be_bytes()); // refresh
+    soa_rdata.extend_from_slice(&0u32.to_be_bytes()); // retry
+    soa_rdata.extend_from_slice(&0u32.to_be_bytes()); // expire
+    soa_rdata.extend_from_slice(&0u32.to_be_bytes()); // minimum
+
+    msg.extend_from_slice(&qname);
+    msg.extend_from_slice(&QTYPE_SOA.to_be_bytes());
+    msg.extend_from_slice(&CLASS_IN.to_be_bytes());
+    msg.extend_from_slice(&0u32.to_be_bytes()); // TTL
+    msg.extend_from_slice(&(soa_rdata.len() as u16).to_be_bytes());
+    msg.extend_from_slice(&soa_rdata);
+
+    Ok(msg)
+}
+
+async fn send_tcp_dns_message(stream: &mut TcpStream, msg: &[u8]) -> AppResult<()> {
+    let len = u16::try_from(msg.len())
+        .map_err(|_| AppError::DnsTransfer("DNS message exceeds 65535 bytes".to_string()))?;
+    stream
+        .write_all(&len.to_be_bytes())
+        .await
+        .map_err(|e| AppError::DnsTransfer(format!("TCP write failed: {}", e)))?;
+    stream
+        .write_all(msg)
+        .await
+        .map_err(|e| AppError::DnsTransfer(format!("TCP write failed: {}", e)))?;
+    stream
+        .flush()
+        .await
+        .map_err(|e| AppError::DnsTransfer(format!("TCP flush failed: {}", e)))?;
+    Ok(())
+}
+
+async fn read_tcp_dns_message(stream: &mut TcpStream) -> AppResult<Option<Vec<u8>>> {
+    let mut len_buf = [0u8; 2];
+    match timeout(Duration::from_secs(10), stream.read_exact(&mut len_buf)).await {
+        Ok(Ok(_)) => {}
+        Ok(Err(e)) if e.kind() == std::io::ErrorKind::UnexpectedEof => return Ok(None),
+        Ok(Err(e)) => {
+            return Err(AppError::DnsTransfer(format!(
+                "TCP read length failed: {}",
+                e
+            )))
+        }
+        Err(_) => {
+            return Err(AppError::DnsTransfer(
+                "Timed out waiting for DNS transfer response".to_string(),
+            ))
+        }
+    }
+    let msg_len = u16::from_be_bytes(len_buf) as usize;
+    if msg_len == 0 {
+        return Ok(None);
+    }
+    let mut buf = vec![0u8; msg_len];
+    timeout(Duration::from_secs(10), stream.read_exact(&mut buf))
+        .await
+        .map_err(|_| AppError::DnsTransfer("Timed out reading DNS message body".to_string()))?
+        .map_err(|e| AppError::DnsTransfer(format!("TCP read body failed: {}", e)))?;
+    Ok(Some(buf))
+}
+
+/// Executes a full RFC 5936 AXFR over TCP (with optional RFC 2845 TSIG authentication).
+pub async fn execute_axfr(
+    host: &str,
+    port: u16,
+    zone: &str,
+    tsig: Option<&TsigConfig>,
+) -> AppResult<AxfrResult> {
+    let start = Instant::now();
+    let canonical_zone = if zone.ends_with('.') {
+        zone.to_string()
+    } else {
+        format!("{}.", zone)
+    };
+
+    let mut query = build_axfr_query(&canonical_zone)?;
+    let mut prior_mac = if let Some(cfg) = tsig {
+        Some(sign_message_tsig(&mut query, cfg)?)
+    } else {
+        None
+    };
+
+    let addr = format!("{}:{}", host.trim(), port);
+    let mut stream = timeout(Duration::from_secs(10), TcpStream::connect(&addr))
+        .await
+        .map_err(|_| AppError::DnsTransfer(format!("Connection timed out to {}", addr)))?
+        .map_err(|e| AppError::DnsTransfer(format!("Failed to connect to {}: {}", addr, e)))?;
+
+    send_tcp_dns_message(&mut stream, &query).await?;
+
+    let mut records = Vec::new();
+    let mut opening_soa_serial: Option<u32> = None;
+    let mut messages_received = 0usize;
+    let mut tsig_verified = false;
+
+    while let Some(raw) = read_tcp_dns_message(&mut stream).await? {
+        messages_received += 1;
+        let parsed = parse_message(&raw)?;
+
+        if parsed.rcode != 0 {
+            return Err(AppError::DnsTransfer(format!(
+                "AXFR failed for {}: RCODE={} ({})",
+                canonical_zone,
+                parsed.rcode,
+                rcode_description(parsed.rcode)
+            )));
+        }
+
+        if let (Some(cfg), Some(prev_mac)) = (tsig, prior_mac.as_deref()) {
+            if let Some(ref resp_tsig) = parsed.tsig {
+                let next_mac = verify_tsig_response(
+                    &raw,
+                    resp_tsig,
+                    cfg,
+                    prev_mac,
+                    messages_received == 1,
+                )?;
+                prior_mac = Some(next_mac);
+                tsig_verified = true;
+            } else if messages_received == 1 {
+                return Err(AppError::DnsTransfer(
+                    "TSIG was requested but server response was unsigned".to_string(),
+                ));
+            }
+        }
+
+        let mut finished = false;
+        for (rec, soa_opt) in parsed.answers {
+            if let Some(soa) = soa_opt {
+                if let Some(first_serial) = opening_soa_serial {
+                    if soa.serial == first_serial {
+                        // Closing SOA terminates AXFR stream (RFC 5936)
+                        finished = true;
+                        break;
+                    }
+                } else {
+                    opening_soa_serial = Some(soa.serial);
+                }
+            }
+            records.push(rec);
+        }
+
+        if finished || messages_received > 10_000 {
+            break;
+        }
+    }
+
+    if opening_soa_serial.is_none() {
+        return Err(AppError::DnsTransfer(
+            "AXFR response did not contain an opening SOA record".to_string(),
+        ));
+    }
+
+    Ok(AxfrResult {
+        zone: canonical_zone,
+        soa_serial: opening_soa_serial,
+        records,
+        messages_received,
+        tsig_verified,
+        duration_ms: start.elapsed().as_millis() as i64,
+    })
+}
+
+/// Executes an RFC 1995 IXFR over TCP (with optional RFC 2845 TSIG authentication).
+/// Automatically handles all 3 RFC 1995 response forms:
+/// 1. Up-to-date (single SOA)
+/// 2. Incremental diff sequences (deleted + added per serial transition)
+/// 3. Fallback to full AXFR transfer
+pub async fn execute_ixfr(
+    host: &str,
+    port: u16,
+    zone: &str,
+    client_serial: u32,
+    tsig: Option<&TsigConfig>,
+) -> AppResult<IxfrResult> {
+    let start = Instant::now();
+    let canonical_zone = if zone.ends_with('.') {
+        zone.to_string()
+    } else {
+        format!("{}.", zone)
+    };
+
+    let mut query = build_ixfr_query(&canonical_zone, client_serial)?;
+    let mut prior_mac = if let Some(cfg) = tsig {
+        Some(sign_message_tsig(&mut query, cfg)?)
+    } else {
+        None
+    };
+
+    let addr = format!("{}:{}", host.trim(), port);
+    let mut stream = timeout(Duration::from_secs(10), TcpStream::connect(&addr))
+        .await
+        .map_err(|_| AppError::DnsTransfer(format!("Connection timed out to {}", addr)))?
+        .map_err(|e| AppError::DnsTransfer(format!("Failed to connect to {}: {}", addr, e)))?;
+
+    send_tcp_dns_message(&mut stream, &query).await?;
+
+    let mut raw_answers: Vec<(TransferRecord, Option<SoaData>)> = Vec::new();
+    let mut messages_received = 0usize;
+    let mut tsig_verified = false;
+    let mut server_serial: Option<u32> = None;
+    let mut is_incremental_hint: Option<bool> = None;
+    let mut soa_seen_count = 0usize;
+
+    while let Some(raw) = read_tcp_dns_message(&mut stream).await? {
+        messages_received += 1;
+        let parsed = parse_message(&raw)?;
+
+        if parsed.rcode != 0 {
+            return Err(AppError::DnsTransfer(format!(
+                "IXFR failed for {}: RCODE={} ({})",
+                canonical_zone,
+                parsed.rcode,
+                rcode_description(parsed.rcode)
+            )));
+        }
+
+        if let (Some(cfg), Some(prev_mac)) = (tsig, prior_mac.as_deref()) {
+            if let Some(ref resp_tsig) = parsed.tsig {
+                let next_mac = verify_tsig_response(
+                    &raw,
+                    resp_tsig,
+                    cfg,
+                    prev_mac,
+                    messages_received == 1,
+                )?;
+                prior_mac = Some(next_mac);
+                tsig_verified = true;
+            } else if messages_received == 1 {
+                return Err(AppError::DnsTransfer(
+                    "TSIG was requested but server response was unsigned".to_string(),
+                ));
+            }
+        }
+
+        let mut finished = false;
+        for (rec, soa_opt) in parsed.answers {
+            let is_soa = soa_opt.is_some();
+            if let Some(ref soa) = soa_opt {
+                if server_serial.is_none() {
+                    server_serial = Some(soa.serial);
+                }
+                soa_seen_count += 1;
+            }
+
+            raw_answers.push((rec, soa_opt));
+
+            // Determine transfer mode on the second record:
+            // - If 2nd record is SOA with serial != server_serial => incremental IXFR diff
+            // - Otherwise => full AXFR fallback (ends when 2nd SOA == server_serial arrives)
+            if raw_answers.len() == 2 {
+                if let Some(ref second_soa) = raw_answers[1].1 {
+                    if Some(second_soa.serial) != server_serial {
+                        is_incremental_hint = Some(true);
+                    } else {
+                        // Two identical SOAs in a row => empty zone AXFR fallback
+                        is_incremental_hint = Some(false);
+                        finished = true;
+                        break;
+                    }
+                } else {
+                    is_incremental_hint = Some(false);
+                }
+            } else if raw_answers.len() > 2 && is_soa {
+                let cur_serial = raw_answers.last().and_then(|(_, s)| s.as_ref()).map(|s| s.serial);
+                if cur_serial == server_serial {
+                    match is_incremental_hint {
+                        Some(false) => {
+                            // AXFR fallback ends on closing server_SOA
+                            finished = true;
+                            break;
+                        }
+                        Some(true) => {
+                            // Incremental IXFR ends on final closing server_SOA (even total SOA count >= 4)
+                            if soa_seen_count >= 4 && soa_seen_count % 2 == 0 {
+                                finished = true;
+                                break;
+                            }
+                        }
+                        None => {}
+                    }
+                }
+            }
+        }
+
+        // Single-message single-SOA response means zone is already up to date (RFC 1995 Section 2)
+        if raw_answers.len() == 1 && server_serial.map_or(false, |s| s <= client_serial) {
+            break;
+        }
+
+        if finished || messages_received > 10_000 {
+            break;
+        }
+    }
+
+    let Some(srv_serial) = server_serial else {
+        return Err(AppError::DnsTransfer(
+            "IXFR response did not contain an SOA record".to_string(),
+        ));
+    };
+
+    // Case 1: Up to date (single SOA returned with serial <= client_serial)
+    if raw_answers.len() == 1 && srv_serial <= client_serial {
+        return Ok(IxfrResult {
+            zone: canonical_zone,
+            client_serial,
+            server_serial: Some(srv_serial),
+            status: "up_to_date".to_string(),
+            fallback_to_axfr: false,
+            sequences: vec![],
+            added: vec![],
+            removed: vec![],
+            full_records: vec![],
+            messages_received,
+            tsig_verified,
+            duration_ms: start.elapsed().as_millis() as i64,
+        });
+    }
+
+    // Case 2: Incremental IXFR diff sequences
+    if is_incremental_hint == Some(true) {
+        // Strip leading server_SOA and trailing server_SOA
+        let inner = if raw_answers.len() >= 2
+            && raw_answers.last().and_then(|(_, s)| s.as_ref()).map(|s| s.serial) == Some(srv_serial)
+        {
+            &raw_answers[1..raw_answers.len() - 1]
+        } else {
+            &raw_answers[1..]
+        };
+
+        let mut sequences = Vec::new();
+        let mut all_added = Vec::new();
+        let mut all_removed = Vec::new();
+
+        let mut i = 0;
+        while i < inner.len() {
+            // Each sequence begins with old_SOA (deleted section), followed by new_SOA (added section)
+            let from_serial = match &inner[i].1 {
+                Some(soa) => soa.serial,
+                None => {
+                    i += 1;
+                    continue;
+                }
+            };
+            i += 1;
+
+            let mut deleted = Vec::new();
+            while i < inner.len() && inner[i].1.is_none() {
+                deleted.push(inner[i].0.clone());
+                i += 1;
+            }
+
+            let to_serial = if i < inner.len() {
+                if let Some(ref soa) = inner[i].1 {
+                    let s = soa.serial;
+                    i += 1;
+                    s
+                } else {
+                    srv_serial
+                }
+            } else {
+                srv_serial
+            };
+
+            let mut added = Vec::new();
+            while i < inner.len() && inner[i].1.is_none() {
+                added.push(inner[i].0.clone());
+                i += 1;
+            }
+
+            all_removed.extend(deleted.clone());
+            all_added.extend(added.clone());
+            sequences.push(IxfrSequence {
+                from_serial,
+                to_serial,
+                deleted,
+                added,
+            });
+        }
+
+        return Ok(IxfrResult {
+            zone: canonical_zone,
+            client_serial,
+            server_serial: Some(srv_serial),
+            status: "success".to_string(),
+            fallback_to_axfr: false,
+            sequences,
+            added: all_added,
+            removed: all_removed,
+            full_records: vec![],
+            messages_received,
+            tsig_verified,
+            duration_ms: start.elapsed().as_millis() as i64,
+        });
+    }
+
+    // Case 3: Fallback to full AXFR (RFC 1995)
+    let mut full_records: Vec<TransferRecord> = raw_answers.into_iter().map(|(r, _)| r).collect();
+    if full_records.len() >= 2 && full_records.last().map(|r| r.rtype_code) == Some(QTYPE_SOA) {
+        full_records.pop();
+    }
+
+    Ok(IxfrResult {
+        zone: canonical_zone,
+        client_serial,
+        server_serial: Some(srv_serial),
+        status: "success".to_string(),
+        fallback_to_axfr: true,
+        sequences: vec![],
+        added: vec![],
+        removed: vec![],
+        full_records,
+        messages_received,
+        tsig_verified,
+        duration_ms: start.elapsed().as_millis() as i64,
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn test_dns_name_encode_decode() {
+        let wire = encode_dns_name("www.example.com.").unwrap();
+        let (decoded, next) = decode_dns_name(&wire, 0).unwrap();
+        assert_eq!(decoded, "www.example.com.");
+        assert_eq!(next, wire.len());
+    }
+
+    #[test]
+    fn test_ixfr_query_structure() {
+        let q = build_ixfr_query("example.com.", 2026121701).unwrap();
+        // QDCOUNT=1, NSCOUNT=1
+        assert_eq!(u16::from_be_bytes([q[4], q[5]]), 1);
+        assert_eq!(u16::from_be_bytes([q[8], q[9]]), 1);
+    }
+
+    #[test]
+    fn test_tsig_sign() {
+        let mut q = build_axfr_query("example.com.").unwrap();
+        let tsig = TsigConfig {
+            name: "transfer-key.".to_string(),
+            algorithm: "hmac-sha256".to_string(),
+            secret_base64: STANDARD.encode(b"super-secret-tsig-key-32-bytes!!"),
+        };
+        let mac = sign_message_tsig(&mut q, &tsig).unwrap();
+        assert_eq!(mac.len(), 32);
+        // ARCOUNT should be 1
+        assert_eq!(u16::from_be_bytes([q[10], q[11]]), 1);
+    }
+}

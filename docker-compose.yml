@@ -1,0 +1,29 @@
+services:
+  pdns-auth:
+    image: powerdns/pdns-auth-49:latest
+    container_name: pdns-auth-server
+    ports:
+      - "5354:53/tcp"
+      - "5354:53/udp"
+      - "8082:8081/tcp"
+    environment:
+      - PDNS_AUTH_API_KEY=changeme-pdns-api-key
+    command:
+      - --launch=gsqlite3
+      - --gsqlite3-database=/var/lib/powerdns/pdns.sqlite3
+      - --api=yes
+      - --api-key=changeme-pdns-api-key
+      - --webserver=yes
+      - --webserver-address=0.0.0.0
+      - --webserver-port=8081
+      - --webserver-allow-from=0.0.0.0/0
+      - --primary=yes
+      - --secondary=yes
+      - --allow-axfr-ips=0.0.0.0/0
+      - --disable-axfr=no
+      - --ixfr=yes
+    volumes:
+      - pdns_sqlite_data:/var/lib/powerdns
+
+volumes:
+  pdns_sqlite_data:
