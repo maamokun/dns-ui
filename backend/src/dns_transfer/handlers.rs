@@ -78,6 +78,7 @@ pub struct TransferDetailResponse {
 
 async fn resolve_target_and_tsig(
     state: &AppState,
+    auth: &AuthenticatedUser,
     server_id: Option<&str>,
     host_override: Option<&str>,
     port_override: Option<u16>,
@@ -88,16 +89,25 @@ async fn resolve_target_and_tsig(
         .filter(|s| !s.is_empty());
     let mut port = port_override;
     let mut pdns_client = None;
+    let mut custom_target = host.is_some() || port.is_some();
 
     if let Some(sid) = server_id.filter(|s| !s.trim().is_empty()) {
         let (dto, client) = resolve_pdns_client(state, sid).await?;
+        let configured_port = dto.dns_port as u16;
+        custom_target = host.as_deref().is_some_and(|h| h != dto.dns_host)
+            || port.is_some_and(|p| p != configured_port);
         if host.is_none() {
             host = Some(dto.dns_host);
         }
         if port.is_none() {
-            port = Some(dto.dns_port as u16);
+            port = Some(configured_port);
         }
         pdns_client = Some(client);
+    }
+
+    // A caller-chosen target turns the server into a network probe (SSRF / port scan).
+    if custom_target {
+        auth.require_role_at_least("operator")?;
     }
 
     let final_host = host.ok_or_else(|| {
@@ -172,6 +182,7 @@ pub async fn run_axfr(
 
     let (host, port, tsig_cfg) = resolve_target_and_tsig(
         &state,
+        &auth,
         req.server_id.as_deref(),
         req.host.as_deref(),
         req.port,
@@ -341,6 +352,7 @@ pub async fn run_ixfr(
 
     let (host, port, tsig_cfg) = resolve_target_and_tsig(
         &state,
+        &auth,
         req.server_id.as_deref(),
         req.host.as_deref(),
         req.port,
