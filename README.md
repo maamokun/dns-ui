@@ -54,7 +54,10 @@ pdns-web-client/
 ├── Cargo.toml                 # Rust ワークスペース
 ├── docker-compose.yml         # 実 PowerDNS Authoritative Server 4.9 起動用
 ├── .env.example               # 環境変数テンプレート
+├── serve-dir-macro/           # ビルド時静的アセット埋め込み & 自動ルーティング proc-macro (`serve_dir!`)
+│   └── src/lib.rs
 ├── backend/
+│   ├── build.rs               # frontend/dist 変更時の自動再ビルド監視
 │   ├── migrations/            # SQLx SQLite マイグレーション
 │   ├── src/
 │   │   ├── auth/              # OWASP 認証・セッション・TOTP・ミドルウェア
@@ -90,7 +93,17 @@ pdns-web-client/
   # DNS TCP:  127.0.0.1:5353
   ```
 
-### 2. Rust バックエンドの起動
+### 2. フロントエンドのビルド（バイナリ埋め込み用）
+`backend/src/lib.rs` では `serve_dir!("/", "../frontend/dist")` マクロにより、`frontend/dist` 内の全ファイルを Rust バイナリへコンパイル時に埋め込み、MIME・ETag (`304 Not Modified`)・`Cache-Control`・SPA フォールバックを自動ルーティングします。
+
+```bash
+cd frontend
+pnpm install
+pnpm build
+cd ..
+```
+
+### 3. Rust バックエンドの起動（単一バイナリ配信）
 ```bash
 cp .env.example .env
 # sqlx::query! マクロのコンパイル時検証用 DB 初期化（初回のみ）
@@ -99,14 +112,7 @@ sqlite3 backend/data/pdns_client.db < backend/migrations/20261217000001_initial.
 
 cargo run -p pdns-web-backend --bin pdns-web-backend
 ```
-
-### 3. フロントエンドの起動
-```bash
-cd frontend
-pnpm install
-pnpm dev
-```
-ブラウザで `http://localhost:5173` を開き、初回管理者アカウントを作成後、「PowerDNS サーバ」から接続先を追加してください。
+起動後、ブラウザで `http://127.0.0.1:8080` に直接アクセスすると、バックエンドバイナリからフロントエンドと API の両方が配信されます（開発時に HMR を使いたい場合は別ターミナルで `cd frontend && pnpm dev` を起動し `http://localhost:5173` からアクセスできます）。
 
 ### 4. テストの実行
 ```bash

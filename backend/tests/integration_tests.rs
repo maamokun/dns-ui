@@ -437,3 +437,96 @@ async fn test_axfr_and_ixfr_wire_protocol_end_to_end() {
     assert!(up_to_date.removed.is_empty());
     let _ = STANDARD.encode(b"ok");
 }
+
+#[tokio::test]
+async fn test_serve_dir_macro_static_and_spa_routing() {
+    let (app, _state) = setup_test_app().await;
+
+    // 1. Root "/" serves embedded index.html with text/html, no-cache, and ETag
+    let resp = app
+        .clone()
+        .oneshot(Request::get("/").body(Body::empty()).unwrap())
+        .await
+        .unwrap();
+    assert_eq!(resp.status(), StatusCode::OK);
+    assert_eq!(
+        resp.headers().get(header::CONTENT_TYPE).unwrap(),
+        "text/html; charset=utf-8"
+    );
+    assert_eq!(
+        resp.headers().get(header::CACHE_CONTROL).unwrap(),
+        "no-cache"
+    );
+    let etag = resp
+        .headers()
+        .get(header::ETAG)
+        .unwrap()
+        .to_str()
+        .unwrap()
+        .to_string();
+    let html_bytes = resp.into_body().collect().await.unwrap().to_bytes();
+    let html = String::from_utf8(html_bytes.to_vec()).unwrap();
+    assert!(html.contains("<div id=\"root\"></div>"));
+
+    // 2. Conditional GET with matching If-None-Match returns 304 Not Modified
+    let resp_304 = app
+        .clone()
+        .oneshot(
+            Request::get("/")
+                .header(header::IF_NONE_MATCH, &etag)
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(resp_304.status(), StatusCode::NOT_MODIFIED);
+
+    // 3. Extract a real hashed JS asset path from index.html and verify immutable caching + MIME
+    let asset_start = html.find("/assets/").expect("index.html should reference /assets/");
+    let asset_rest = &html[asset_start..];
+    let asset_end = asset_rest.find('"').expect("closing quote for asset src");
+    let asset_path = &asset_rest[..asset_end];
+
+    let asset_resp = app
+        .clone()
+        .oneshot(Request::get(asset_path).body(Body::empty()).unwrap())
+        .await
+        .unwrap();
+    assert_eq!(asset_resp.status(), StatusCode::OK);
+    assert_eq!(
+        asset_resp.headers().get(header::CONTENT_TYPE).unwrap(),
+        "application/javascript; charset=utf-8"
+    );
+    assert_eq!(
+        asset_resp.headers().get(header::CACHE_CONTROL).unwrap(),
+        "public, max-age=31536000, immutable"
+    );
+
+    // 4. TanStack Router SPA routes fall back to index.html
+    let spa_resp = app
+        .clone()
+        .oneshot(
+            Request::get("/zones/example.com.")
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(spa_resp.status(), StatusCode::OK);
+    assert_eq!(
+        spa_resp.headers().get(header::CONTENT_TYPE).unwrap(),
+        "text/html; charset=utf-8"
+    );
+
+    // 5. Unknown /api/* path must return 404 (not SPA index.html)
+    let api_404 = app
+        .clone()
+        .oneshot(
+            Request::get("/api/nonexistent-endpoint")
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(api_404.status(), StatusCode::NOT_FOUND);
+}

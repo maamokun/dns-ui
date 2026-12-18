@@ -1254,6 +1254,7 @@ dependencies = [
  "reqwest",
  "serde",
  "serde_json",
+ "serve-dir-macro",
  "sha1",
  "sha2",
  "sqlx",
@@ -1725,6 +1726,15 @@ dependencies = [
  "itoa",
  "ryu",
  "serde",
+]
+
+[[package]]
+name = "serve-dir-macro"
+version = "0.1.0"
+dependencies = [
+ "proc-macro2",
+ "quote",
+ "syn 2.0.119",
 ]
 
 [[package]]

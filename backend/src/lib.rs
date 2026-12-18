@@ -13,6 +13,7 @@ use axum::{
     routing::{delete, get, patch, post, put},
     Router,
 };
+use serve_dir_macro::serve_dir;
 use sqlx::SqlitePool;
 use std::sync::Arc;
 use tower_http::{cors::CorsLayer, limit::RequestBodyLimitLayer, trace::TraceLayer};
@@ -150,6 +151,7 @@ pub fn build_router(state: AppState) -> Router {
 
     Router::new()
         .nest("/api", api)
+        .merge(serve_dir!("/", "../frontend/dist"))
         .layer(middleware::from_fn_with_state(
             state.clone(),
             security_headers_middleware,
