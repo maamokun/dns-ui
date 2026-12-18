@@ -118,3 +118,15 @@ cargo run -p pdns-web-backend --bin pdns-web-backend
 ```bash
 cargo test --workspace
 ```
+
+---
+
+## GitHub Actions による自動バイナリリリース
+
+- **CI** (`.github/workflows/ci.yml`): `main` への push および PR 時にフロントエンドビルドと `cargo test --workspace` を自動実行します。
+- **自動リリース** (`.github/workflows/release.yml`): `v*` タグの push（または Actions タブからの手動 `workflow_dispatch`）をトリガーに、フロントエンドを埋め込んだ単一バイナリを 4 プラットフォーム向け（`x86_64-unknown-linux-gnu`, `aarch64-unknown-linux-gnu`, `aarch64-apple-darwin`, `x86_64-pc-windows-msvc`）にビルドし、`SHA256SUMS.txt` とともに GitHub Release を自動作成します。
+
+```bash
+git tag v0.1.0
+git push origin v0.1.0
+```
