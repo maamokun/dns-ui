@@ -169,10 +169,10 @@ function ServerOverview() {
         </Alert.Root>
       )}
 
-      {/* Flat Key-Value Metrics Strip (no cards) */}
+      {/* Flat Key-Value Metrics Strip (responsive) */}
       <Grid
-        templateColumns={{ base: 'repeat(2, 1fr)', md: 'repeat(4, 1fr)' }}
-        gap="6"
+        templateColumns={{ base: 'repeat(2, 1fr)', lg: 'repeat(4, 1fr)' }}
+        gap={{ base: '4', md: '6' }}
         py="4"
         borderTop="1px solid #E2E8F0"
         borderBottom="1px solid #E2E8F0"
@@ -181,7 +181,7 @@ function ServerOverview() {
           <Text fontSize="11px" fontWeight="600" color="#64748B" textTransform="uppercase">
             PowerDNS バージョン
           </Text>
-          <Text fontSize="lg" fontWeight="700" mt="1" className="mono" color="#0F172A">
+          <Text fontSize={{ base: 'md', md: 'lg' }} fontWeight="700" mt="1" className="mono" color="#0F172A">
             {info?.version || (loading ? '...' : 'N/A')}
           </Text>
           <Text fontSize="xs" color="#0F766E">
@@ -189,11 +189,11 @@ function ServerOverview() {
           </Text>
         </Box>
 
-        <Box borderLeft={{ md: '1px solid #E2E8F0' }} pl={{ md: '6' }}>
+        <Box borderLeft={{ lg: '1px solid #E2E8F0' }} pl={{ lg: '6' }}>
           <Text fontSize="11px" fontWeight="600" color="#64748B" textTransform="uppercase">
             管理ゾーン数
           </Text>
-          <Text fontSize="2xl" fontWeight="700" mt="0.5" className="mono" color="#0F172A">
+          <Text fontSize={{ base: 'xl', md: '2xl' }} fontWeight="700" mt="0.5" className="mono" color="#0F172A">
             {zones.length}
           </Text>
           <Text fontSize="xs" color="#64748B">
@@ -201,11 +201,11 @@ function ServerOverview() {
           </Text>
         </Box>
 
-        <Box borderLeft={{ md: '1px solid #E2E8F0' }} pl={{ md: '6' }}>
+        <Box borderLeft={{ lg: '1px solid #E2E8F0' }} pl={{ lg: '6' }}>
           <Text fontSize="11px" fontWeight="600" color="#64748B" textTransform="uppercase">
             UDP / TCP クエリ数
           </Text>
-          <Text fontSize="2xl" fontWeight="700" mt="0.5" className="mono" color="#0F172A">
+          <Text fontSize={{ base: 'xl', md: '2xl' }} fontWeight="700" mt="0.5" className="mono" color="#0F172A">
             {statValue('udp-queries')}
           </Text>
           <Text fontSize="xs" color="#64748B" className="mono">
@@ -213,11 +213,11 @@ function ServerOverview() {
           </Text>
         </Box>
 
-        <Box borderLeft={{ md: '1px solid #E2E8F0' }} pl={{ md: '6' }}>
+        <Box borderLeft={{ lg: '1px solid #E2E8F0' }} pl={{ lg: '6' }}>
           <Text fontSize="11px" fontWeight="600" color="#64748B" textTransform="uppercase">
             Packet Cache Hit / Miss
           </Text>
-          <Text fontSize="lg" fontWeight="700" mt="1" className="mono" color="#0F172A">
+          <Text fontSize={{ base: 'md', md: 'lg' }} fontWeight="700" mt="1" className="mono" color="#0F172A">
             {statValue('packetcache-hit')} / {statValue('packetcache-miss')}
           </Text>
           <Text fontSize="xs" color="#64748B" className="mono">
@@ -228,7 +228,7 @@ function ServerOverview() {
 
       {/* Flat Search & Cache Flush */}
       <Grid templateColumns={{ base: '1fr', lg: '2fr 1fr' }} gap="8">
-        <Box>
+        <Box minW="0">
           <Heading as="h2" size="md" mb="3">
             全ゾーン・レコード横断検索
           </Heading>
@@ -249,6 +249,7 @@ function ServerOverview() {
                 color="white"
                 _hover={{ bg: '#115E59' }}
                 loading={searching}
+                flexShrink={0}
               >
                 <Search size={14} /> 検索
               </Button>
@@ -262,7 +263,7 @@ function ServerOverview() {
                   一致するゾーンまたはレコードは見つかりませんでした。
                 </Text>
               ) : (
-                <Table.Root size="sm">
+                <Table.Root size="sm" minW="480px">
                   <Table.Header>
                     <Table.Row>
                       <Table.ColumnHeader>名前</Table.ColumnHeader>
@@ -307,7 +308,12 @@ function ServerOverview() {
           )}
         </Box>
 
-        <Box borderLeft={{ lg: '1px solid #E2E8F0' }} pl={{ lg: '8' }}>
+        <Box
+          borderTop={{ base: '1px solid #E2E8F0', lg: 'none' }}
+          pt={{ base: '6', lg: '0' }}
+          borderLeft={{ lg: '1px solid #E2E8F0' }}
+          pl={{ lg: '8' }}
+        >
           <Heading as="h2" size="md" mb="1.5">
             キャッシュフラッシュ
           </Heading>
@@ -320,7 +326,7 @@ function ServerOverview() {
               <Input
                 className="mono"
                 size="sm"
-                placeholder="example.com."
+                placeholder="例: example.com."
                 value={flushDomain}
                 onChange={(e) => setFlushDomain(e.target.value)}
               />
@@ -353,7 +359,8 @@ function ServerOverview() {
         {loading ? (
           <Spinner size="sm" color="#0F766E" />
         ) : (
-          <Table.Root size="sm">
+          <Box overflowX="auto">
+            <Table.Root size="sm" minW="540px">
             <Table.Header>
               <Table.Row>
                 <Table.ColumnHeader>ゾーン</Table.ColumnHeader>
@@ -399,6 +406,7 @@ function ServerOverview() {
               ))}
             </Table.Body>
           </Table.Root>
+          </Box>
         )}
       </Box>
     </VStack>

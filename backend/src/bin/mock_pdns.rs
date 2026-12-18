@@ -373,7 +373,7 @@ async fn server_info(
         object_type: Some("Server".to_string()),
         id: "localhost".to_string(),
         daemon_type: Some("authoritative".to_string()),
-        version: Some("4.9.3-mock".to_string()),
+        version: Some("5.1.7-mock".to_string()),
         url: Some("/api/v1/servers/localhost".to_string()),
         config_url: Some("/api/v1/servers/localhost/config".to_string()),
         zones_url: Some("/api/v1/servers/localhost/zones".to_string()),
@@ -836,6 +836,56 @@ async fn list_metadata(
     Ok(Json(list))
 }
 
+async fn update_zone(
+    State(st): State<MockState>,
+    headers: HeaderMap,
+    Path(zone_id): Path<String>,
+    Json(req): Json<UpdateZoneRequest>,
+) -> Result<StatusCode, (StatusCode, Json<serde_json::Value>)> {
+    check_api_key(&headers, &st.api_key)?;
+    let mut store = st.store.write().await;
+    let entry = store.zones.get_mut(&zone_id).ok_or_else(|| {
+        (
+            StatusCode::NOT_FOUND,
+            Json(serde_json::json!({ "error": "Zone not found" })),
+        )
+    })?;
+
+    if let Some(kind) = req.kind {
+        entry.zone.kind = kind;
+    }
+    if let Some(masters) = req.masters {
+        entry.zone.masters = masters;
+    }
+    if let Some(account) = req.account {
+        entry.zone.account = Some(account);
+    }
+    if let Some(soa_edit_api) = req.soa_edit_api {
+        entry.zone.soa_edit_api = Some(soa_edit_api);
+    }
+    if let Some(api_rectify) = req.api_rectify {
+        entry.zone.api_rectify = api_rectify;
+    }
+    if let Some(master_keys) = req.master_tsig_key_ids {
+        entry.zone.master_tsig_key_ids = master_keys.clone();
+        if master_keys.is_empty() {
+            entry.metadata.remove("TSIG-ALLOW-AXFR");
+        } else {
+            entry.metadata.insert("TSIG-ALLOW-AXFR".to_string(), master_keys);
+        }
+    }
+    if let Some(slave_keys) = req.slave_tsig_key_ids {
+        entry.zone.slave_tsig_key_ids = slave_keys.clone();
+        if slave_keys.is_empty() {
+            entry.metadata.remove("AXFR-MASTER-TSIG");
+        } else {
+            entry.metadata.insert("AXFR-MASTER-TSIG".to_string(), slave_keys);
+        }
+    }
+
+    Ok(StatusCode::NO_CONTENT)
+}
+
 async fn set_metadata(
     State(st): State<MockState>,
     headers: HeaderMap,
@@ -843,16 +893,46 @@ async fn set_metadata(
     Json(body): Json<UpdateMetadataRequest>,
 ) -> Result<Json<ZoneMetadata>, (StatusCode, Json<serde_json::Value>)> {
     check_api_key(&headers, &st.api_key)?;
+    // Mirror real PowerDNS v5.1.x: read-only metadata kinds reject PUT
+    if matches!(
+        kind.as_str(),
+        "AXFR-MASTER-TSIG" | "LUA-AXFR-SCRIPT" | "NSEC3NARROW" | "NSEC3PARAM" | "PRESIGNED" | "SOA-EDIT"
+    ) {
+        return Err((
+            StatusCode::UNPROCESSABLE_ENTITY,
+            Json(serde_json::json!({
+                "error": format!("Modifying metadata kind '{}' is not allowed via metadata endpoint", kind)
+            })),
+        ));
+    }
     let mut store = st.store.write().await;
     let entry = store.zones.get_mut(&zone_id).ok_or_else(|| {
         (StatusCode::NOT_FOUND, Json(serde_json::json!({ "error": "Zone not found" })))
     })?;
-    entry.metadata.insert(kind.clone(), body.metadata.clone());
+    if body.metadata.is_empty() {
+        entry.metadata.remove(&kind);
+    } else {
+        entry.metadata.insert(kind.clone(), body.metadata.clone());
+    }
     Ok(Json(ZoneMetadata {
         object_type: Some("Metadata".to_string()),
         kind,
         metadata: body.metadata,
     }))
+}
+
+async fn delete_metadata(
+    State(st): State<MockState>,
+    headers: HeaderMap,
+    Path((zone_id, kind)): Path<(String, String)>,
+) -> Result<StatusCode, (StatusCode, Json<serde_json::Value>)> {
+    check_api_key(&headers, &st.api_key)?;
+    let mut store = st.store.write().await;
+    let entry = store.zones.get_mut(&zone_id).ok_or_else(|| {
+        (StatusCode::NOT_FOUND, Json(serde_json::json!({ "error": "Zone not found" })))
+    })?;
+    entry.metadata.remove(&kind);
+    Ok(StatusCode::NO_CONTENT)
 }
 
 async fn list_tsigkeys(
@@ -1414,14 +1494,17 @@ async fn main() -> anyhow::Result<()> {
         .route("/api/v1/servers/localhost/zones", get(list_zones).post(create_zone))
         .route(
             "/api/v1/servers/localhost/zones/{zone_id}",
-            get(get_zone).patch(patch_zone).delete(delete_zone),
+            get(get_zone).put(update_zone).patch(patch_zone).delete(delete_zone),
         )
         .route("/api/v1/servers/localhost/zones/{zone_id}/notify", put(notify_zone))
         .route("/api/v1/servers/localhost/zones/{zone_id}/axfr-retrieve", put(axfr_retrieve))
         .route("/api/v1/servers/localhost/zones/{zone_id}/rectify", put(rectify_zone))
         .route("/api/v1/servers/localhost/zones/{zone_id}/export", get(export_zone))
         .route("/api/v1/servers/localhost/zones/{zone_id}/metadata", get(list_metadata))
-        .route("/api/v1/servers/localhost/zones/{zone_id}/metadata/{kind}", put(set_metadata))
+        .route(
+            "/api/v1/servers/localhost/zones/{zone_id}/metadata/{kind}",
+            put(set_metadata).delete(delete_metadata),
+        )
         .route(
             "/api/v1/servers/localhost/zones/{zone_id}/cryptokeys",
             get(list_cryptokeys).post(create_cryptokey),

@@ -267,11 +267,11 @@ function SecurityPage() {
         </Alert.Root>
       )}
 
-      {/* Single flat session telemetry strip (no cards) */}
+      {/* Single flat session telemetry strip (responsive) */}
       {session && (
         <Grid
-          templateColumns={{ base: 'repeat(2, 1fr)', md: 'repeat(4, 1fr)' }}
-          gap="6"
+          templateColumns={{ base: 'repeat(2, 1fr)', lg: 'repeat(4, 1fr)' }}
+          gap={{ base: '4', md: '6' }}
           py="4"
           borderTop="1px solid #E2E8F0"
           borderBottom="1px solid #E2E8F0"
@@ -287,7 +287,7 @@ function SecurityPage() {
               HttpOnly / SameSite=Strict / CSRF
             </Text>
           </Box>
-          <Box borderLeft={{ md: '1px solid #E2E8F0' }} pl={{ md: '6' }}>
+          <Box borderLeft={{ lg: '1px solid #E2E8F0' }} pl={{ lg: '6' }}>
             <Text fontSize="11px" color="#64748B" fontWeight="600" textTransform="uppercase">
               アイドルタイムアウト
             </Text>
@@ -298,7 +298,7 @@ function SecurityPage() {
               自動延長・定期ローテーション
             </Text>
           </Box>
-          <Box borderLeft={{ md: '1px solid #E2E8F0' }} pl={{ md: '6' }}>
+          <Box borderLeft={{ lg: '1px solid #E2E8F0' }} pl={{ lg: '6' }}>
             <Text fontSize="11px" color="#64748B" fontWeight="600" textTransform="uppercase">
               絶対タイムアウト
             </Text>
@@ -309,11 +309,11 @@ function SecurityPage() {
               最大セッション寿命
             </Text>
           </Box>
-          <Box borderLeft={{ md: '1px solid #E2E8F0' }} pl={{ md: '6' }}>
+          <Box borderLeft={{ lg: '1px solid #E2E8F0' }} pl={{ lg: '6' }}>
             <Text fontSize="11px" color="#64748B" fontWeight="600" textTransform="uppercase">
               機密操作の再認証状態
             </Text>
-            <HStack gap="2" mt="1">
+            <HStack gap="2" mt="1" wrap="wrap">
               <Badge size="xs" colorPalette={session.reauth_valid ? 'green' : 'orange'}>
                 {session.reauth_valid ? '有効 (5分以内)' : '要再認証'}
               </Badge>
@@ -325,13 +325,31 @@ function SecurityPage() {
         </Grid>
       )}
 
-      {/* Flat underline tabs directly on the canvas */}
+      {/* Responsive horizontally-scrollable underline tabs */}
       <Tabs.Root defaultValue="account" variant="line">
-        <Tabs.List borderBottom="1px solid #E2E8F0">
-          <Tabs.Trigger value="account">パスワード &amp; MFA</Tabs.Trigger>
-          <Tabs.Trigger value="sessions">アクティブセッション ({sessions.length})</Tabs.Trigger>
-          {isAdmin && <Tabs.Trigger value="users">ユーザー管理 ({users.length})</Tabs.Trigger>}
-          {isAdmin && <Tabs.Trigger value="audit">監査ログ ({auditLogs.length})</Tabs.Trigger>}
+        <Tabs.List
+          borderBottom="1px solid #E2E8F0"
+          overflowX="auto"
+          overflowY="hidden"
+          whiteSpace="nowrap"
+          flexWrap="nowrap"
+        >
+          <Tabs.Trigger value="account" flexShrink={0}>
+            パスワード &amp; MFA
+          </Tabs.Trigger>
+          <Tabs.Trigger value="sessions" flexShrink={0}>
+            アクティブセッション ({sessions.length})
+          </Tabs.Trigger>
+          {isAdmin && (
+            <Tabs.Trigger value="users" flexShrink={0}>
+              ユーザー管理 ({users.length})
+            </Tabs.Trigger>
+          )}
+          {isAdmin && (
+            <Tabs.Trigger value="audit" flexShrink={0}>
+              監査ログ ({auditLogs.length})
+            </Tabs.Trigger>
+          )}
         </Tabs.List>
 
         <Box pt="6">
@@ -396,7 +414,12 @@ function SecurityPage() {
                 </form>
               </Box>
 
-              <Box borderLeft={{ lg: '1px solid #E2E8F0' }} pl={{ lg: '10' }}>
+              <Box
+                borderTop={{ base: '1px solid #E2E8F0', lg: 'none' }}
+                pt={{ base: '6', lg: '0' }}
+                borderLeft={{ lg: '1px solid #E2E8F0' }}
+                pl={{ lg: '10' }}
+              >
                 <Heading as="h2" size="md" mb="1.5">
                   多要素認証 (TOTP / RFC 6238)
                 </Heading>
@@ -471,7 +494,13 @@ function SecurityPage() {
 
           {/* Tab 2: Active Sessions */}
           <Tabs.Content value="sessions">
-            <Flex justify="space-between" align="center" mb="4">
+            <Flex
+              justify="space-between"
+              align={{ base: 'stretch', sm: 'center' }}
+              direction={{ base: 'column', sm: 'row' }}
+              mb="4"
+              gap="2"
+            >
               <Text fontSize="sm" color="#475569">
                 現在有効なサーバーサイドセッション一覧です。不審な端末のセッションは即座に失効できます。
               </Text>
@@ -479,59 +508,61 @@ function SecurityPage() {
                 <LogOut size={13} /> 他の全セッションを失効
               </Button>
             </Flex>
-            <Table.Root size="sm">
-              <Table.Header>
-                <Table.Row>
-                  <Table.ColumnHeader>状態</Table.ColumnHeader>
-                  <Table.ColumnHeader>IP アドレス</Table.ColumnHeader>
-                  <Table.ColumnHeader>User-Agent</Table.ColumnHeader>
-                  <Table.ColumnHeader>最終アクティビティ</Table.ColumnHeader>
-                  <Table.ColumnHeader>絶対期限</Table.ColumnHeader>
-                  <Table.ColumnHeader textAlign="right">操作</Table.ColumnHeader>
-                </Table.Row>
-              </Table.Header>
-              <Table.Body>
-                {sessions.map((s) => (
-                  <Table.Row key={s.id} _hover={{ bg: '#F8FAFC' }}>
-                    <Table.Cell>
-                      {s.is_current ? (
-                        <Badge size="xs" colorPalette="teal">
-                          現在の端末
-                        </Badge>
-                      ) : (
-                        <Badge size="xs" colorPalette="gray">
-                          他端末
-                        </Badge>
-                      )}
-                    </Table.Cell>
-                    <Table.Cell className="mono" fontSize="xs">
-                      {s.ip_address}
-                    </Table.Cell>
-                    <Table.Cell fontSize="xs" maxW="280px" truncate>
-                      {s.user_agent}
-                    </Table.Cell>
-                    <Table.Cell className="mono" fontSize="xs">
-                      {new Date(s.last_activity_at).toLocaleString('ja-JP')}
-                    </Table.Cell>
-                    <Table.Cell className="mono" fontSize="xs">
-                      {new Date(s.absolute_expires_at).toLocaleString('ja-JP')}
-                    </Table.Cell>
-                    <Table.Cell textAlign="right">
-                      {!s.is_current && (
-                        <Button
-                          size="xs"
-                          variant="ghost"
-                          colorPalette="red"
-                          onClick={() => handleRevokeSession(s.id)}
-                        >
-                          失効
-                        </Button>
-                      )}
-                    </Table.Cell>
+            <Box overflowX="auto">
+              <Table.Root size="sm" minW="620px">
+                <Table.Header>
+                  <Table.Row>
+                    <Table.ColumnHeader>状態</Table.ColumnHeader>
+                    <Table.ColumnHeader>IP アドレス</Table.ColumnHeader>
+                    <Table.ColumnHeader>User-Agent</Table.ColumnHeader>
+                    <Table.ColumnHeader>最終アクティビティ</Table.ColumnHeader>
+                    <Table.ColumnHeader>絶対期限</Table.ColumnHeader>
+                    <Table.ColumnHeader textAlign="right">操作</Table.ColumnHeader>
                   </Table.Row>
-                ))}
-              </Table.Body>
-            </Table.Root>
+                </Table.Header>
+                <Table.Body>
+                  {sessions.map((s) => (
+                    <Table.Row key={s.id} _hover={{ bg: '#F8FAFC' }}>
+                      <Table.Cell>
+                        {s.is_current ? (
+                          <Badge size="xs" colorPalette="teal">
+                            現在の端末
+                          </Badge>
+                        ) : (
+                          <Badge size="xs" colorPalette="gray">
+                            他端末
+                          </Badge>
+                        )}
+                      </Table.Cell>
+                      <Table.Cell className="mono" fontSize="xs">
+                        {s.ip_address}
+                      </Table.Cell>
+                      <Table.Cell fontSize="xs" maxW="280px" truncate>
+                        {s.user_agent}
+                      </Table.Cell>
+                      <Table.Cell className="mono" fontSize="xs">
+                        {new Date(s.last_activity_at).toLocaleString('ja-JP')}
+                      </Table.Cell>
+                      <Table.Cell className="mono" fontSize="xs">
+                        {new Date(s.absolute_expires_at).toLocaleString('ja-JP')}
+                      </Table.Cell>
+                      <Table.Cell textAlign="right">
+                        {!s.is_current && (
+                          <Button
+                            size="xs"
+                            variant="ghost"
+                            colorPalette="red"
+                            onClick={() => handleRevokeSession(s.id)}
+                          >
+                            失効
+                          </Button>
+                        )}
+                      </Table.Cell>
+                    </Table.Row>
+                  ))}
+                </Table.Body>
+              </Table.Root>
+            </Box>
           </Tabs.Content>
 
           {/* Tab 3: Admin Users */}
@@ -587,55 +618,57 @@ function SecurityPage() {
 
                 <Separator borderColor="#E2E8F0" />
 
-                <Table.Root size="sm">
-                  <Table.Header>
-                    <Table.Row>
-                      <Table.ColumnHeader>ユーザー名</Table.ColumnHeader>
-                      <Table.ColumnHeader>メール</Table.ColumnHeader>
-                      <Table.ColumnHeader>ロール</Table.ColumnHeader>
-                      <Table.ColumnHeader>MFA</Table.ColumnHeader>
-                      <Table.ColumnHeader>作成日時</Table.ColumnHeader>
-                      <Table.ColumnHeader textAlign="right">操作</Table.ColumnHeader>
-                    </Table.Row>
-                  </Table.Header>
-                  <Table.Body>
-                    {users.map((u) => (
-                      <Table.Row key={u.id} _hover={{ bg: '#F8FAFC' }}>
-                        <Table.Cell fontWeight="600" fontSize="xs">
-                          {u.username}
-                        </Table.Cell>
-                        <Table.Cell fontSize="xs" color="#475569">
-                          {u.email || '—'}
-                        </Table.Cell>
-                        <Table.Cell>
-                          <Badge size="xs" colorPalette={u.role === 'admin' ? 'teal' : 'blue'}>
-                            {u.role}
-                          </Badge>
-                        </Table.Cell>
-                        <Table.Cell>
-                          <Badge size="xs" colorPalette={u.mfa_enabled ? 'green' : 'gray'}>
-                            {u.mfa_enabled ? 'ON' : 'OFF'}
-                          </Badge>
-                        </Table.Cell>
-                        <Table.Cell className="mono" fontSize="xs">
-                          {new Date(u.created_at).toLocaleString('ja-JP')}
-                        </Table.Cell>
-                        <Table.Cell textAlign="right">
-                          {u.id !== session?.user.id && (
-                            <Button
-                              size="xs"
-                              variant="ghost"
-                              colorPalette="red"
-                              onClick={() => handleDeleteUser(u)}
-                            >
-                              <Trash2 size={13} />
-                            </Button>
-                          )}
-                        </Table.Cell>
+                <Box overflowX="auto">
+                  <Table.Root size="sm" minW="540px">
+                    <Table.Header>
+                      <Table.Row>
+                        <Table.ColumnHeader>ユーザー名</Table.ColumnHeader>
+                        <Table.ColumnHeader>メール</Table.ColumnHeader>
+                        <Table.ColumnHeader>ロール</Table.ColumnHeader>
+                        <Table.ColumnHeader>MFA</Table.ColumnHeader>
+                        <Table.ColumnHeader>作成日時</Table.ColumnHeader>
+                        <Table.ColumnHeader textAlign="right">操作</Table.ColumnHeader>
                       </Table.Row>
-                    ))}
-                  </Table.Body>
-                </Table.Root>
+                    </Table.Header>
+                    <Table.Body>
+                      {users.map((u) => (
+                        <Table.Row key={u.id} _hover={{ bg: '#F8FAFC' }}>
+                          <Table.Cell fontWeight="600" fontSize="xs">
+                            {u.username}
+                          </Table.Cell>
+                          <Table.Cell fontSize="xs" color="#475569">
+                            {u.email || '—'}
+                          </Table.Cell>
+                          <Table.Cell>
+                            <Badge size="xs" colorPalette={u.role === 'admin' ? 'teal' : 'blue'}>
+                              {u.role}
+                            </Badge>
+                          </Table.Cell>
+                          <Table.Cell>
+                            <Badge size="xs" colorPalette={u.mfa_enabled ? 'green' : 'gray'}>
+                              {u.mfa_enabled ? 'ON' : 'OFF'}
+                            </Badge>
+                          </Table.Cell>
+                          <Table.Cell className="mono" fontSize="xs">
+                            {new Date(u.created_at).toLocaleString('ja-JP')}
+                          </Table.Cell>
+                          <Table.Cell textAlign="right">
+                            {u.id !== session?.user.id && (
+                              <Button
+                                size="xs"
+                                variant="ghost"
+                                colorPalette="red"
+                                onClick={() => handleDeleteUser(u)}
+                              >
+                                <Trash2 size={13} />
+                              </Button>
+                            )}
+                          </Table.Cell>
+                        </Table.Row>
+                      ))}
+                    </Table.Body>
+                  </Table.Root>
+                </Box>
               </VStack>
             </Tabs.Content>
           )}

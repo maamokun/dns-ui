@@ -234,7 +234,8 @@ function ServersPage() {
         <Heading as="h2" size="sm" mb="3" color="#334155">
           登録済みサーバ一覧
         </Heading>
-        <Table.Root size="sm">
+        <Box overflowX="auto">
+          <Table.Root size="sm" minW="640px">
           <Table.Header>
             <Table.Row>
               <Table.ColumnHeader>名前</Table.ColumnHeader>
@@ -301,6 +302,7 @@ function ServersPage() {
             )}
           </Table.Body>
         </Table.Root>
+        </Box>
       </Box>
     </VStack>
   );

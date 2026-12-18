@@ -188,11 +188,11 @@ function TsigPage() {
 
       <Separator borderColor="#E2E8F0" />
 
-      <Box>
+      <Box overflowX="auto">
         {loading ? (
           <Spinner size="sm" color="#0F766E" />
         ) : (
-          <Table.Root size="sm">
+          <Table.Root size="sm" minW="540px">
             <Table.Header>
               <Table.Row>
                 <Table.ColumnHeader>鍵名</Table.ColumnHeader>

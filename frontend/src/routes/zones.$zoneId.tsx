@@ -24,6 +24,7 @@ import {
   Copy,
   Download,
   Edit3,
+  Info,
   Plus,
   RefreshCw,
   Save,
@@ -57,6 +58,7 @@ function ZoneDetailPage() {
 
   const [zone, setZone] = useState<Zone | null>(null);
   const [metadata, setMetadata] = useState<ZoneMetadata[]>([]);
+  const [metadataError, setMetadataError] = useState<string | null>(null);
   const [cryptokeys, setCryptokeys] = useState<Cryptokey[]>([]);
   const [tsigKeys, setTsigKeys] = useState<TsigKey[]>([]);
   const [bindExport, setBindExport] = useState<string>('');
@@ -70,27 +72,36 @@ function ZoneDetailPage() {
   const [editingRRSet, setEditingRRSet] = useState<RRSet | null>(null);
   const [importOpen, setImportOpen] = useState(false);
 
-  // AXFR / IXFR metadata form states
-  const [ixfrEnabled, setIxfrEnabled] = useState(true);
+  // PowerDNS v5.1.x Transfer Policy states
+  // Primary/Master outbound settings
   const [allowAxfrFrom, setAllowAxfrFrom] = useState('');
-  const [tsigAllowAxfr, setTsigAllowAxfr] = useState('');
-  const [axfrMasterTsig, setAxfrMasterTsig] = useState('');
+  const [masterTsigKeys, setMasterTsigKeys] = useState('');
   const [alsoNotify, setAlsoNotify] = useState('');
+  // Secondary/Slave incoming settings
+  const [ixfrEnabled, setIxfrEnabled] = useState(false);
+  const [slaveTsigKey, setSlaveTsigKey] = useState('');
+  const [axfrSource, setAxfrSource] = useState('');
+
   const [savingMeta, setSavingMeta] = useState(false);
 
   const canWrite = session?.user.role === 'admin' || session?.user.role === 'operator';
+  const isSecondary = zone?.kind === 'Slave' || zone?.kind === 'Consumer';
 
   const loadAll = useCallback(async () => {
     if (!selectedServerId) return;
     setLoading(true);
     setError(null);
+    setMetadataError(null);
     try {
       const encZone = encodeURIComponent(zoneId);
-      const [z, meta, ckeys, tkeys, exp] = await Promise.all([
+      const [z, metaRes, ckeys, tkeys, exp] = await Promise.all([
         apiFetch<Zone>(`/servers/${selectedServerId}/zones/${encZone}`),
-        apiFetch<ZoneMetadata[]>(`/servers/${selectedServerId}/zones/${encZone}/metadata`).catch(
-          () => []
-        ),
+        apiFetch<ZoneMetadata[]>(`/servers/${selectedServerId}/zones/${encZone}/metadata`)
+          .then((data) => ({ data, err: null as string | null }))
+          .catch((e) => ({
+            data: [] as ZoneMetadata[],
+            err: e instanceof ApiError ? e.message : 'メタデータの取得に失敗しました。',
+          })),
         apiFetch<Cryptokey[]>(`/servers/${selectedServerId}/zones/${encZone}/cryptokeys`).catch(
           () => []
         ),
@@ -100,17 +111,31 @@ function ZoneDetailPage() {
         ),
       ]);
       setZone(z);
-      setMetadata(meta);
+      setMetadata(metaRes.data);
+      setMetadataError(metaRes.err);
       setCryptokeys(ckeys);
       setTsigKeys(tkeys);
       setBindExport(exp.zone);
 
-      const getMeta = (k: string) => meta.find((m) => m.kind === k)?.metadata ?? [];
-      setIxfrEnabled(getMeta('IXFR')[0] === '1');
+      const getMeta = (k: string) => metaRes.data.find((m) => m.kind === k)?.metadata ?? [];
+
+      // Primary/Master outbound transfer settings
       setAllowAxfrFrom(getMeta('ALLOW-AXFR-FROM').join('\n'));
-      setTsigAllowAxfr(getMeta('TSIG-ALLOW-AXFR').join('\n'));
-      setAxfrMasterTsig(getMeta('AXFR-MASTER-TSIG')[0] || '');
+      const tsigAllow =
+        z.master_tsig_key_ids && z.master_tsig_key_ids.length > 0
+          ? z.master_tsig_key_ids
+          : getMeta('TSIG-ALLOW-AXFR');
+      setMasterTsigKeys(tsigAllow.join('\n'));
       setAlsoNotify(getMeta('ALSO-NOTIFY').join('\n'));
+
+      // Secondary/Slave incoming transfer settings
+      setIxfrEnabled(getMeta('IXFR')[0] === '1');
+      const slaveTsig =
+        z.slave_tsig_key_ids && z.slave_tsig_key_ids.length > 0
+          ? z.slave_tsig_key_ids[0]
+          : getMeta('AXFR-MASTER-TSIG')[0] || '';
+      setSlaveTsigKey(slaveTsig);
+      setAxfrSource(getMeta('AXFR-SOURCE')[0] || '');
     } catch (err) {
       setError(err instanceof ApiError ? err.message : 'ゾーン情報の取得に失敗しました。');
     } finally {
@@ -170,6 +195,12 @@ function ZoneDetailPage() {
     }
   };
 
+  /**
+   * PowerDNS v5.1.x compliant transfer policy update:
+   * - Writable metadata (`ALLOW-AXFR-FROM`, `ALSO-NOTIFY`, `IXFR`, `AXFR-SOURCE`) uses PUT (or DELETE when empty).
+   * - TSIG bindings (`master_tsig_key_ids` / `slave_tsig_key_ids`) use `PUT /zones/{zone_id}`
+   *   because `AXFR-MASTER-TSIG` is read-only on `/metadata/{kind}`.
+   */
   const handleSaveTransferPolicy = async () => {
     setSavingMeta(true);
     setError(null);
@@ -182,34 +213,45 @@ function ZoneDetailPage() {
           .map((s) => s.trim())
           .filter(Boolean);
 
-      await Promise.all([
-        apiFetch(`/servers/${selectedServerId}/zones/${encZone}/metadata/IXFR`, {
-          method: 'PUT',
-          body: JSON.stringify({ metadata: [ixfrEnabled ? '1' : '0'] }),
-        }),
-        apiFetch(`/servers/${selectedServerId}/zones/${encZone}/metadata/ALLOW-AXFR-FROM`, {
-          method: 'PUT',
-          body: JSON.stringify({ metadata: parseLines(allowAxfrFrom) }),
-        }),
-        apiFetch(`/servers/${selectedServerId}/zones/${encZone}/metadata/TSIG-ALLOW-AXFR`, {
-          method: 'PUT',
-          body: JSON.stringify({ metadata: parseLines(tsigAllowAxfr) }),
-        }),
-        apiFetch(`/servers/${selectedServerId}/zones/${encZone}/metadata/AXFR-MASTER-TSIG`, {
-          method: 'PUT',
-          body: JSON.stringify({
-            metadata: axfrMasterTsig.trim() ? [axfrMasterTsig.trim()] : [],
+      if (isSecondary) {
+        const slaveKeyList = slaveTsigKey.trim() ? [slaveTsigKey.trim()] : [];
+        const srcList = axfrSource.trim() ? [axfrSource.trim()] : [];
+        await Promise.all([
+          apiFetch(`/servers/${selectedServerId}/zones/${encZone}/metadata/IXFR`, {
+            method: 'PUT',
+            body: JSON.stringify({ metadata: ixfrEnabled ? ['1'] : [] }),
           }),
-        }),
-        apiFetch(`/servers/${selectedServerId}/zones/${encZone}/metadata/ALSO-NOTIFY`, {
-          method: 'PUT',
-          body: JSON.stringify({ metadata: parseLines(alsoNotify) }),
-        }),
-      ]);
-      setNotice('AXFR / IXFR ゾーン転送ポリシー (Metadata) を保存しました。');
+          apiFetch(`/servers/${selectedServerId}/zones/${encZone}/metadata/AXFR-SOURCE`, {
+            method: 'PUT',
+            body: JSON.stringify({ metadata: srcList }),
+          }),
+          apiFetch(`/servers/${selectedServerId}/zones/${encZone}`, {
+            method: 'PUT',
+            body: JSON.stringify({ slave_tsig_key_ids: slaveKeyList }),
+          }),
+        ]);
+      } else {
+        const tsigList = parseLines(masterTsigKeys);
+        await Promise.all([
+          apiFetch(`/servers/${selectedServerId}/zones/${encZone}/metadata/ALLOW-AXFR-FROM`, {
+            method: 'PUT',
+            body: JSON.stringify({ metadata: parseLines(allowAxfrFrom) }),
+          }),
+          apiFetch(`/servers/${selectedServerId}/zones/${encZone}/metadata/ALSO-NOTIFY`, {
+            method: 'PUT',
+            body: JSON.stringify({ metadata: parseLines(alsoNotify) }),
+          }),
+          apiFetch(`/servers/${selectedServerId}/zones/${encZone}`, {
+            method: 'PUT',
+            body: JSON.stringify({ master_tsig_key_ids: tsigList }),
+          }),
+        ]);
+      }
+
+      setNotice('PowerDNS v5.1.x ゾーン転送ポリシーを保存しました。');
       await loadAll();
     } catch (err) {
-      setError(err instanceof ApiError ? err.message : 'メタデータ保存に失敗しました。');
+      setError(err instanceof ApiError ? err.message : '転送ポリシーの保存に失敗しました。');
     } finally {
       setSavingMeta(false);
     }
@@ -280,8 +322,13 @@ function ZoneDetailPage() {
 
   return (
     <VStack align="stretch" gap="6">
-      <Flex justify="space-between" align="flex-end" wrap="wrap" gap="3">
-        <Box>
+      <Flex
+        justify="space-between"
+        align={{ base: 'stretch', md: 'flex-end' }}
+        direction={{ base: 'column', md: 'row' }}
+        gap="3"
+      >
+        <Box minW="0">
           <HStack gap="2" mb="1.5">
             <Link
               to="/zones"
@@ -296,13 +343,13 @@ function ZoneDetailPage() {
               <ArrowLeft size={14} /> ゾーン一覧
             </Link>
           </HStack>
-          <HStack gap="3" wrap="wrap">
-            <Heading as="h1" size="xl" className="mono" color="#0F172A">
+          <HStack gap="2.5" wrap="wrap">
+            <Heading as="h1" size={{ base: 'lg', md: 'xl' }} className="mono" color="#0F172A" wordBreak="break-all">
               {zone?.name || zoneId}
             </Heading>
             {zone && (
               <>
-                <Badge colorPalette={zone.kind === 'Master' ? 'teal' : 'orange'}>
+                <Badge colorPalette={isSecondary ? 'orange' : zone.kind === 'Master' || zone.kind === 'Producer' ? 'teal' : 'gray'}>
                   {zone.kind}
                 </Badge>
                 <Badge colorPalette={zone.dnssec ? 'green' : 'gray'}>
@@ -331,13 +378,15 @@ function ZoneDetailPage() {
           </Button>
           {canWrite && (
             <>
-              <Button size="sm" variant="outline" onClick={() => handleZoneAction('notify')}>
-                <Bell size={14} /> NOTIFY
-              </Button>
+              {!isSecondary && (
+                <Button size="sm" variant="outline" onClick={() => handleZoneAction('notify')}>
+                  <Bell size={14} /> NOTIFY
+                </Button>
+              )}
               <Button size="sm" variant="outline" onClick={() => handleZoneAction('rectify')}>
                 <Wrench size={14} /> Rectify
               </Button>
-              {zone?.kind === 'Slave' && (
+              {isSecondary && (
                 <Button
                   size="sm"
                   variant="outline"
@@ -367,29 +416,58 @@ function ZoneDetailPage() {
         </Alert.Root>
       )}
 
-      {/* Flat underline tabs directly on the canvas */}
+      {/* Responsive horizontally-scrollable underline tabs */}
       <Tabs.Root defaultValue="records" variant="line">
-        <Tabs.List borderBottom="1px solid #E2E8F0">
-          <Tabs.Trigger value="records">レコード ({zone?.rrsets.length || 0})</Tabs.Trigger>
-          <Tabs.Trigger value="transfer-policy">AXFR / IXFR 転送ポリシー</Tabs.Trigger>
-          <Tabs.Trigger value="dnssec">DNSSEC ({cryptokeys.length})</Tabs.Trigger>
-          <Tabs.Trigger value="export">BIND エクスポート</Tabs.Trigger>
+        <Tabs.List
+          borderBottom="1px solid #E2E8F0"
+          overflowX="auto"
+          overflowY="hidden"
+          whiteSpace="nowrap"
+          flexWrap="nowrap"
+        >
+          <Tabs.Trigger value="records" flexShrink={0}>
+            レコード ({zone?.rrsets.length || 0})
+          </Tabs.Trigger>
+          <Tabs.Trigger value="transfer-policy" flexShrink={0}>
+            ゾーン転送ポリシー
+          </Tabs.Trigger>
+          <Tabs.Trigger value="dnssec" flexShrink={0}>
+            DNSSEC ({cryptokeys.length})
+          </Tabs.Trigger>
+          <Tabs.Trigger value="export" flexShrink={0}>
+            BIND エクスポート
+          </Tabs.Trigger>
         </Tabs.List>
 
         <Box pt="5">
           {/* Tab 1: RRsets */}
           <Tabs.Content value="records">
-            <Flex justify="space-between" align="center" mb="4" wrap="wrap" gap="3">
-              <HStack gap="2">
+            {isSecondary && (
+              <Alert.Root status="info" size="sm" mb="4">
+                <Info size={16} />
+                <Alert.Title ml="2">
+                  Secondary ({zone?.kind}) ゾーンです。レコードはプライマリ ({zone?.masters.join(', ') || '未指定'}) から AXFR / IXFR で同期されます。
+                </Alert.Title>
+              </Alert.Root>
+            )}
+
+            <Flex
+              justify="space-between"
+              align={{ base: 'stretch', sm: 'center' }}
+              direction={{ base: 'column', sm: 'row' }}
+              mb="4"
+              gap="3"
+            >
+              <HStack gap="2" flexWrap="wrap">
                 <Input
                   id="rr-filter-input"
                   size="sm"
-                  w="260px"
-                  placeholder="レコード名・値で検索..."
+                  w={{ base: 'full', sm: '240px' }}
+                  placeholder="例: www や 192.0.2.10 で絞り込み"
                   value={rrFilter}
                   onChange={(e) => setRrFilter(e.target.value)}
                 />
-                <Box w="130px">
+                <Box w={{ base: 'full', sm: '130px' }}>
                   <select
                     className="select-native mono"
                     style={{ height: '32px', fontSize: '13px' }}
@@ -406,8 +484,8 @@ function ZoneDetailPage() {
                 </Box>
               </HStack>
 
-              {canWrite && (
-                <HStack gap="2">
+              {canWrite && !isSecondary && (
+                <HStack gap="2" flexWrap="wrap">
                   <Button
                     id="zone-import-bind-btn"
                     size="sm"
@@ -434,7 +512,7 @@ function ZoneDetailPage() {
             </Flex>
 
             <Box overflowX="auto">
-              <Table.Root size="sm">
+              <Table.Root size="sm" minW="620px">
                 <Table.Header>
                   <Table.Row>
                     <Table.ColumnHeader>名前 (FQDN)</Table.ColumnHeader>
@@ -490,7 +568,7 @@ function ZoneDetailPage() {
                         </VStack>
                       </Table.Cell>
                       <Table.Cell textAlign="right">
-                        {canWrite && (
+                        {canWrite && !isSecondary && (
                           <HStack justify="flex-end" gap="1">
                             <Button
                               size="xs"
@@ -522,150 +600,267 @@ function ZoneDetailPage() {
             </Box>
           </Tabs.Content>
 
-          {/* Tab 2: AXFR / IXFR Transfer Policy Metadata */}
+          {/* Tab 2: PowerDNS v5.1.x Transfer Policy */}
           <Tabs.Content value="transfer-policy">
-            <VStack align="stretch" gap="5" maxW="680px">
-              <Text fontSize="sm" color="#475569">
-                PowerDNS ゾーンメタデータを用いて、このゾーンに対する AXFR / IXFR 許可 CIDR・IXFR 有効化・TSIG 認証鍵・NOTIFY 送信先を設定します。
-              </Text>
+            <VStack align="stretch" gap="5" maxW="720px">
+              {metadataError && (
+                <Alert.Root status="warning" size="sm">
+                  <Alert.Indicator />
+                  <Alert.Title>メタデータ取得警告: {metadataError}</Alert.Title>
+                </Alert.Root>
+              )}
 
-              <HStack py="3.5" borderTop="1px solid #E2E8F0" borderBottom="1px solid #E2E8F0" justify="space-between">
-                <Box>
-                  <Text fontWeight="600" fontSize="sm">
-                    IXFR (増分ゾーン転送) を有効化
+              {isSecondary ? (
+                <>
+                  <Text fontSize="sm" color="#475569">
+                    Secondary ({zone?.kind}) ゾーンがプライマリからゾーン転送 (AXFR / IXFR) を取得する際の設定（PowerDNS v5.1.x API 準拠）です。
                   </Text>
-                  <Text fontSize="xs" color="#64748B">
-                    PowerDNS メタデータ <code className="mono">IXFR=1</code> を設定します
-                  </Text>
-                </Box>
-                <Button
-                  size="sm"
-                  bg={ixfrEnabled ? '#0F766E' : '#E2E8F0'}
-                  color={ixfrEnabled ? 'white' : '#334155'}
-                  onClick={() => setIxfrEnabled((v) => !v)}
-                  disabled={!canWrite}
-                >
-                  {ixfrEnabled ? 'IXFR 有効 (1)' : 'IXFR 無効 (0)'}
-                </Button>
-              </HStack>
 
-              <Box>
-                <Text fontSize="sm" fontWeight="600" mb="1">
-                  ALLOW-AXFR-FROM (許可サブネット CIDR / 1行1件)
-                </Text>
-                <Textarea
-                  className="mono"
-                  rows={3}
-                  placeholder={'127.0.0.1/32\n10.0.0.0/8\nAUTO-NS'}
-                  value={allowAxfrFrom}
-                  onChange={(e) => setAllowAxfrFrom(e.target.value)}
-                  disabled={!canWrite}
-                />
-              </Box>
-
-              <Box>
-                <Text fontSize="sm" fontWeight="600" mb="1">
-                  TSIG-ALLOW-AXFR (AXFR/IXFR を許可する TSIG 鍵名 / 1行1件)
-                </Text>
-                <Textarea
-                  className="mono"
-                  rows={2}
-                  placeholder="transfer-key."
-                  value={tsigAllowAxfr}
-                  onChange={(e) => setTsigAllowAxfr(e.target.value)}
-                  disabled={!canWrite}
-                />
-                {tsigKeys.length > 0 && (
-                  <HStack gap="1.5" mt="1.5" wrap="wrap">
-                    <Text fontSize="xs" color="#64748B">
-                      登録済み鍵を追加:
-                    </Text>
-                    {tsigKeys.map((k) => (
-                      <Button
-                        key={k.name}
-                        size="2xs"
-                        variant="outline"
-                        className="mono"
-                        onClick={() => {
-                          const lines = tsigAllowAxfr
-                            .split('\n')
-                            .map((s) => s.trim())
-                            .filter(Boolean);
-                          if (!lines.includes(k.name)) {
-                            setTsigAllowAxfr([...lines, k.name].join('\n'));
-                          }
-                        }}
-                      >
-                        + {k.name}
-                      </Button>
-                    ))}
+                  <HStack
+                    py="3.5"
+                    borderTop="1px solid #E2E8F0"
+                    borderBottom="1px solid #E2E8F0"
+                    justify="space-between"
+                    wrap="wrap"
+                    gap="3"
+                  >
+                    <HStack gap="3">
+                      <input
+                        id="ixfr-enabled-checkbox"
+                        type="checkbox"
+                        checked={ixfrEnabled}
+                        disabled={!canWrite}
+                        onChange={(e) => setIxfrEnabled(e.target.checked)}
+                        style={{ width: '16px', height: '16px', accentColor: '#0F766E' }}
+                      />
+                      <label htmlFor="ixfr-enabled-checkbox" style={{ cursor: 'pointer' }}>
+                        <Text fontWeight="600" fontSize="sm" color="#0F172A">
+                          IXFR（増分ゾーン転送）での取得を有効化
+                        </Text>
+                        <Text fontSize="xs" color="#64748B">
+                          オンで <code className="mono">IXFR=1</code> を設定、オフでメタデータを削除します
+                        </Text>
+                      </label>
+                    </HStack>
+                    <Badge size="xs" colorPalette={ixfrEnabled ? 'teal' : 'gray'}>
+                      {ixfrEnabled ? '有効 (IXFR=1)' : '無効 (AXFR のみ)'}
+                    </Badge>
                   </HStack>
-                )}
-              </Box>
 
-              <Box>
-                <Text fontSize="sm" fontWeight="600" mb="1">
-                  AXFR-MASTER-TSIG (Slave 受信時に使用する TSIG 鍵名)
-                </Text>
-                <Input
-                  className="mono"
-                  placeholder="primary-sync-key."
-                  value={axfrMasterTsig}
-                  onChange={(e) => setAxfrMasterTsig(e.target.value)}
-                  disabled={!canWrite}
-                />
-              </Box>
+                  <Box>
+                    <Text fontSize="sm" fontWeight="600" mb="1">
+                      AXFR-MASTER-TSIG (プライマリからの受信時に使用する TSIG 鍵名)
+                    </Text>
+                    <Text fontSize="xs" color="#64748B" mb="2">
+                      PowerDNS v5.1.x では <code className="mono">PUT /zones/{'{zone_id}'}</code> の{' '}
+                      <code className="mono">slave_tsig_key_ids</code> 経由で安全に更新されます（未設定時は空欄）。
+                    </Text>
+                    <Input
+                      className="mono"
+                      size="sm"
+                      placeholder="例: primary-sync-key. (未設定)"
+                      value={slaveTsigKey}
+                      onChange={(e) => setSlaveTsigKey(e.target.value)}
+                      disabled={!canWrite}
+                    />
+                    {tsigKeys.length > 0 && (
+                      <HStack gap="1.5" mt="1.5" wrap="wrap">
+                        <Text fontSize="xs" color="#64748B">
+                          登録済み鍵を選択:
+                        </Text>
+                        {tsigKeys.map((k) => (
+                          <Button
+                            key={k.name}
+                            size="2xs"
+                            variant="outline"
+                            className="mono"
+                            onClick={() => setSlaveTsigKey(k.id || k.name)}
+                          >
+                            {k.name}
+                          </Button>
+                        ))}
+                      </HStack>
+                    )}
+                  </Box>
 
-              <Box>
-                <Text fontSize="sm" fontWeight="600" mb="1">
-                  ALSO-NOTIFY (追加 NOTIFY 通知先 IP:Port / 1行1件)
-                </Text>
-                <Textarea
-                  className="mono"
-                  rows={2}
-                  placeholder="192.0.2.11:53"
-                  value={alsoNotify}
-                  onChange={(e) => setAlsoNotify(e.target.value)}
-                  disabled={!canWrite}
-                />
-              </Box>
+                  <Box>
+                    <Text fontSize="sm" fontWeight="600" mb="1">
+                      AXFR-SOURCE (AXFR / IXFR 送信元 IP アドレス)
+                    </Text>
+                    <Input
+                      className="mono"
+                      size="sm"
+                      placeholder="例: 192.0.2.20 (省略時は OS 既定)"
+                      value={axfrSource}
+                      onChange={(e) => setAxfrSource(e.target.value)}
+                      disabled={!canWrite}
+                    />
+                  </Box>
+                </>
+              ) : (
+                <>
+                  <Text fontSize="sm" color="#475569">
+                    Primary / Native ({zone?.kind}) ゾーンからの外向き AXFR 許可・TSIG 認証・NOTIFY 通知先を設定します（PowerDNS v5.1.x 準拠）。
+                  </Text>
+
+                  <Box
+                    py="3"
+                    px="3.5"
+                    bg="#F8FAFC"
+                    borderLeft="3px solid #0F766E"
+                    fontSize="xs"
+                    color="#475569"
+                  >
+                    PowerDNS Authoritative v5.1.x では、Primary (Master) ゾーンからの配信は AXFR を使用します（
+                    <code className="mono">IXFR=1</code> および{' '}
+                    <code className="mono">AXFR-MASTER-TSIG</code> は Secondary / Slave ゾーンがプライマリから取得する際の設定のため、Master ゾーンでは表示していません）。
+                  </Box>
+
+                  <Box>
+                    <HStack justify="space-between" mb="1">
+                      <Text fontSize="sm" fontWeight="600">
+                        ALLOW-AXFR-FROM (AXFR 許可サブネット CIDR / 1行1件)
+                      </Text>
+                      {!allowAxfrFrom.trim() && (
+                        <Badge size="xs" colorPalette="gray">
+                          未設定 (pdns.conf 既定を使用)
+                        </Badge>
+                      )}
+                    </HStack>
+                    <Textarea
+                      className="mono"
+                      size="sm"
+                      rows={3}
+                      placeholder={'例:\n127.0.0.1/32\n10.0.0.0/8\nAUTO-NS'}
+                      value={allowAxfrFrom}
+                      onChange={(e) => setAllowAxfrFrom(e.target.value)}
+                      disabled={!canWrite}
+                    />
+                  </Box>
+
+                  <Box>
+                    <HStack justify="space-between" mb="1">
+                      <Text fontSize="sm" fontWeight="600">
+                        TSIG-ALLOW-AXFR (AXFR を許可する TSIG 鍵名 / 1行1件)
+                      </Text>
+                      {!masterTsigKeys.trim() && (
+                        <Badge size="xs" colorPalette="gray">
+                          未設定
+                        </Badge>
+                      )}
+                    </HStack>
+                    <Text fontSize="xs" color="#64748B" mb="1.5">
+                      PowerDNS v5.1.x API の <code className="mono">master_tsig_key_ids</code> を通じて更新します。
+                    </Text>
+                    <Textarea
+                      className="mono"
+                      size="sm"
+                      rows={2}
+                      placeholder="例: transfer-key."
+                      value={masterTsigKeys}
+                      onChange={(e) => setMasterTsigKeys(e.target.value)}
+                      disabled={!canWrite}
+                    />
+                    {tsigKeys.length > 0 && (
+                      <HStack gap="1.5" mt="1.5" wrap="wrap">
+                        <Text fontSize="xs" color="#64748B">
+                          登録済み鍵を追加:
+                        </Text>
+                        {tsigKeys.map((k) => (
+                          <Button
+                            key={k.name}
+                            size="2xs"
+                            variant="outline"
+                            className="mono"
+                            onClick={() => {
+                              const keyId = k.id || k.name;
+                              const lines = masterTsigKeys
+                                .split('\n')
+                                .map((s) => s.trim())
+                                .filter(Boolean);
+                              if (!lines.includes(keyId)) {
+                                setMasterTsigKeys([...lines, keyId].join('\n'));
+                              }
+                            }}
+                          >
+                            + {k.name}
+                          </Button>
+                        ))}
+                      </HStack>
+                    )}
+                  </Box>
+
+                  <Box>
+                    <HStack justify="space-between" mb="1">
+                      <Text fontSize="sm" fontWeight="600">
+                        ALSO-NOTIFY (追加 NOTIFY 通知先 IP / IP:Port / 1行1件)
+                      </Text>
+                      {!alsoNotify.trim() && (
+                        <Badge size="xs" colorPalette="gray">
+                          未設定
+                        </Badge>
+                      )}
+                    </HStack>
+                    <Textarea
+                      className="mono"
+                      size="sm"
+                      rows={2}
+                      placeholder="例: 192.0.2.11:53"
+                      value={alsoNotify}
+                      onChange={(e) => setAlsoNotify(e.target.value)}
+                      disabled={!canWrite}
+                    />
+                  </Box>
+                </>
+              )}
 
               {canWrite && (
-                <Box>
+                <Box pt="1">
                   <Button
                     id="save-transfer-policy-btn"
+                    size="sm"
                     bg="#0F766E"
                     color="white"
                     _hover={{ bg: '#115E59' }}
                     loading={savingMeta}
                     onClick={handleSaveTransferPolicy}
                   >
-                    <Save size={15} /> 転送ポリシーを保存
+                    <Save size={14} /> 転送ポリシーを保存
                   </Button>
                 </Box>
               )}
 
-              {metadata.length > 0 && (
-                <Box pt="4" borderTop="1px solid #E2E8F0">
-                  <Text fontSize="xs" fontWeight="600" color="#64748B" mb="2">
-                    現在の全メタデータ
+              <Box pt="4" borderTop="1px solid #E2E8F0">
+                <Text fontSize="xs" fontWeight="600" color="#64748B" mb="2">
+                  PowerDNS 上の現在の全メタデータ ({metadata.length})
+                </Text>
+                {metadata.length === 0 ? (
+                  <Text fontSize="xs" color="#94A3B8">
+                    設定されているドメインメタデータはありません。
                   </Text>
+                ) : (
                   <VStack align="stretch" gap="1.5">
                     {metadata.map((m) => (
-                      <HStack key={m.kind} fontSize="xs" className="mono">
+                      <HStack key={m.kind} fontSize="xs" className="mono" wrap="wrap">
                         <Badge size="xs">{m.kind}</Badge>
                         <Text color="#334155">{m.metadata.join(', ') || '(empty)'}</Text>
                       </HStack>
                     ))}
                   </VStack>
-                </Box>
-              )}
+                )}
+              </Box>
             </VStack>
           </Tabs.Content>
 
-          {/* Tab 3: DNSSEC Cryptokeys (flat table instead of cards) */}
+          {/* Tab 3: DNSSEC Cryptokeys */}
           <Tabs.Content value="dnssec">
-            <Flex justify="space-between" align="center" mb="4">
+            <Flex
+              justify="space-between"
+              align={{ base: 'stretch', sm: 'center' }}
+              direction={{ base: 'column', sm: 'row' }}
+              mb="4"
+              gap="2"
+            >
               <Text fontSize="sm" color="#475569">
                 ゾーンの DNSSEC 署名鍵 (CSK / KSK / ZSK) と親ゾーン登録用 DS レコード
               </Text>
@@ -680,55 +875,63 @@ function ZoneDetailPage() {
                 DNSSEC Cryptokey は設定されていません。
               </Text>
             ) : (
-              <Table.Root size="sm">
-                <Table.Header>
-                  <Table.Row>
-                    <Table.ColumnHeader>ID / 種別</Table.ColumnHeader>
-                    <Table.ColumnHeader>状態</Table.ColumnHeader>
-                    <Table.ColumnHeader>アルゴリズム</Table.ColumnHeader>
-                    <Table.ColumnHeader>DS レコード</Table.ColumnHeader>
-                    <Table.ColumnHeader textAlign="right">操作</Table.ColumnHeader>
-                  </Table.Row>
-                </Table.Header>
-                <Table.Body>
-                  {cryptokeys.map((ck) => (
-                    <Table.Row key={ck.id}>
-                      <Table.Cell className="mono" fontSize="xs" fontWeight="600">
-                        #{ck.id} {(ck.keytype || 'key').toUpperCase()}
-                      </Table.Cell>
-                      <Table.Cell>
-                        <Badge size="xs" colorPalette={ck.active ? 'green' : 'gray'}>
-                          {ck.active ? 'Active' : 'Inactive'}
-                        </Badge>
-                      </Table.Cell>
-                      <Table.Cell className="mono" fontSize="xs">
-                        {ck.algorithm} ({ck.bits}b)
-                      </Table.Cell>
-                      <Table.Cell className="mono" fontSize="xs" wordBreak="break-all">
-                        {ck.ds.join('\n') || '—'}
-                      </Table.Cell>
-                      <Table.Cell textAlign="right">
-                        {canWrite && (
-                          <Button
-                            size="xs"
-                            variant="ghost"
-                            colorPalette="red"
-                            onClick={() => handleDeleteCryptokey(ck.id)}
-                          >
-                            <Trash2 size={13} />
-                          </Button>
-                        )}
-                      </Table.Cell>
+              <Box overflowX="auto">
+                <Table.Root size="sm" minW="600px">
+                  <Table.Header>
+                    <Table.Row>
+                      <Table.ColumnHeader>ID / 種別</Table.ColumnHeader>
+                      <Table.ColumnHeader>状態</Table.ColumnHeader>
+                      <Table.ColumnHeader>アルゴリズム</Table.ColumnHeader>
+                      <Table.ColumnHeader>DS レコード</Table.ColumnHeader>
+                      <Table.ColumnHeader textAlign="right">操作</Table.ColumnHeader>
                     </Table.Row>
-                  ))}
-                </Table.Body>
-              </Table.Root>
+                  </Table.Header>
+                  <Table.Body>
+                    {cryptokeys.map((ck) => (
+                      <Table.Row key={ck.id}>
+                        <Table.Cell className="mono" fontSize="xs" fontWeight="600">
+                          #{ck.id} {(ck.keytype || 'key').toUpperCase()}
+                        </Table.Cell>
+                        <Table.Cell>
+                          <Badge size="xs" colorPalette={ck.active ? 'green' : 'gray'}>
+                            {ck.active ? 'Active' : 'Inactive'}
+                          </Badge>
+                        </Table.Cell>
+                        <Table.Cell className="mono" fontSize="xs">
+                          {ck.algorithm} ({ck.bits}b)
+                        </Table.Cell>
+                        <Table.Cell className="mono" fontSize="xs" wordBreak="break-all">
+                          {ck.ds.join('\n') || '—'}
+                        </Table.Cell>
+                        <Table.Cell textAlign="right">
+                          {canWrite && (
+                            <Button
+                              size="xs"
+                              variant="ghost"
+                              colorPalette="red"
+                              onClick={() => handleDeleteCryptokey(ck.id)}
+                            >
+                              <Trash2 size={13} />
+                            </Button>
+                          )}
+                        </Table.Cell>
+                      </Table.Row>
+                    ))}
+                  </Table.Body>
+                </Table.Root>
+              </Box>
             )}
           </Tabs.Content>
 
           {/* Tab 4: BIND Export */}
           <Tabs.Content value="export">
-            <HStack justify="space-between" mb="3">
+            <Flex
+              justify="space-between"
+              align={{ base: 'stretch', sm: 'center' }}
+              direction={{ base: 'column', sm: 'row' }}
+              mb="3"
+              gap="2"
+            >
               <Text fontSize="sm" color="#475569">
                 PowerDNS API による BIND ゾーンファイル形式エクスポート
               </Text>
@@ -744,7 +947,7 @@ function ZoneDetailPage() {
                   <Download size={13} /> .zone ダウンロード
                 </Button>
               </HStack>
-            </HStack>
+            </Flex>
             <Separator borderColor="#E2E8F0" mb="3" />
             <Textarea
               readOnly

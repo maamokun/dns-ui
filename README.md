@@ -52,7 +52,7 @@ OWASP Authentication Cheat Sheet・OWASP Session Management Cheat Sheet に準�
 ```text
 pdns-web-client/
 ├── Cargo.toml                 # Rust ワークスペース
-├── docker-compose.yml         # 実 PowerDNS Authoritative Server 4.9 起動用
+├── docker-compose.yml         # 実 PowerDNS Authoritative Server 5.1 起動用
 ├── .env.example               # 環境変数テンプレート
 ├── serve-dir-macro/           # ビルド時静的アセット埋め込み & 自動ルーティング proc-macro (`serve_dir!`)
 │   └── src/lib.rs
@@ -61,17 +61,17 @@ pdns-web-client/
 │   ├── migrations/            # SQLx SQLite マイグレーション
 │   ├── src/
 │   │   ├── auth/              # OWASP 認証・セッション・TOTP・ミドルウェア
-│   │   ├── pdns/              # PowerDNS HTTP API v1 クライアント & ハンドラ
+│   │   ├── pdns/              # PowerDNS v5.1.x HTTP API v1 クライアント & ハンドラ
 │   │   ├── dns_transfer/      # RFC 5936 AXFR / RFC 1995 IXFR / RFC 2845 TSIG エンジン
 │   │   ├── audit.rs           # 監査ログ
 │   │   ├── crypto.rs          # AES-256-GCM シークレット暗号化
-│   │   └── bin/mock_pdns.rs   # 開発・検証用 Mock PowerDNS (HTTP API + TCP AXFR/IXFR + TSIG)
+│   │   └── bin/mock_pdns.rs   # 開発・検証用 Mock PowerDNS 5.1 (HTTP API + TCP AXFR/IXFR + TSIG)
 │   └── tests/                 # 統合テスト
 └── frontend/
     └── src/
         ├── api/client.ts      # CSRF 自動付与・再認証リトライ対応 API クライアント
         ├── context/           # AuthContext
-        ├── components/        # Layout, ReauthModal, RecordEditorModal 等
+        ├── components/        # Layout, ReauthModal, RecordEditorModal, ZoneFileImportModal 等
         └── routes/            # TanStack Router ファイルベースルート
 ```
 
@@ -79,8 +79,8 @@ pdns-web-client/
 
 ## クイックスタート
 
-### 1. PowerDNS サーバの準備
-- **実 PowerDNS を Docker で起動する場合**:
+### 1. PowerDNS サーバの準備 (v5.1.x)
+- **実 PowerDNS 5.1 を Docker で起動する場合**:
   ```bash
   docker compose up -d
   # HTTP API: http://127.0.0.1:8082 (API Key: changeme-pdns-api-key)

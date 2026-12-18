@@ -184,6 +184,20 @@ impl PdnsClient {
         })
     }
 
+    pub async fn update_zone(
+        &self,
+        zone_id: &str,
+        payload: &UpdateZoneRequest,
+    ) -> AppResult<()> {
+        let enc = encode_segment(zone_id);
+        self.send_empty(
+            Method::PUT,
+            self.endpoint(&format!("/zones/{}", enc)),
+            Some(payload),
+        )
+        .await
+    }
+
     pub async fn list_metadata(&self, zone_id: &str) -> AppResult<Vec<ZoneMetadata>> {
         let enc = encode_segment(zone_id);
         self.send_json(
@@ -194,12 +208,33 @@ impl PdnsClient {
         .await
     }
 
+    pub async fn delete_metadata(&self, zone_id: &str, kind: &str) -> AppResult<()> {
+        let enc = encode_segment(zone_id);
+        let kind_enc = encode_segment(kind);
+        self.send_empty(
+            Method::DELETE,
+            self.endpoint(&format!("/zones/{}/metadata/{}", enc, kind_enc)),
+            None::<&()>,
+        )
+        .await
+    }
+
+    /// In PowerDNS v5.1.x, clearing a metadata kind should issue `DELETE /metadata/{kind}`;
+    /// non-empty values use `PUT /metadata/{kind}`.
     pub async fn set_metadata(
         &self,
         zone_id: &str,
         kind: &str,
         metadata: Vec<String>,
     ) -> AppResult<ZoneMetadata> {
+        if metadata.is_empty() {
+            self.delete_metadata(zone_id, kind).await?;
+            return Ok(ZoneMetadata {
+                object_type: Some("Metadata".to_string()),
+                kind: kind.to_string(),
+                metadata: vec![],
+            });
+        }
         let enc = encode_segment(zone_id);
         let kind_enc = encode_segment(kind);
         let body = serde_json::json!({ "kind": kind, "metadata": metadata });

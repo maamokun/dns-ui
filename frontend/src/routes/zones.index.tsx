@@ -183,13 +183,13 @@ function ZonesPage() {
       <HStack gap="3" wrap="wrap">
         <Input
           id="zone-filter-input"
-          maxW="320px"
+          w={{ base: 'full', sm: '280px' }}
           size="sm"
           placeholder="ゾーン名で絞り込み..."
           value={filter}
           onChange={(e) => setFilter(e.target.value)}
         />
-        <Box w="180px">
+        <Box w={{ base: 'full', sm: '180px' }}>
           <select
             className="select-native"
             style={{ height: '32px', fontSize: '13px' }}
@@ -197,12 +197,14 @@ function ZonesPage() {
             onChange={(e) => setKindFilter(e.target.value)}
           >
             <option value="ALL">すべての種別</option>
-            <option value="Master">Master</option>
+            <option value="Master">Master (Primary)</option>
             <option value="Native">Native</option>
-            <option value="Slave">Slave</option>
+            <option value="Slave">Slave (Secondary)</option>
+            <option value="Producer">Producer (Catalog)</option>
+            <option value="Consumer">Consumer (Catalog)</option>
           </select>
         </Box>
-        <Text fontSize="xs" color="#64748B" ml="auto" className="mono">
+        <Text fontSize="xs" color="#64748B" ml={{ sm: 'auto' }} className="mono">
           {filtered.length} / {zones.length} zones
         </Text>
       </HStack>
@@ -211,7 +213,7 @@ function ZonesPage() {
         <Spinner size="sm" color="#0F766E" />
       ) : (
         <Box overflowX="auto">
-          <Table.Root size="sm">
+          <Table.Root size="sm" minW="640px">
             <Table.Header>
               <Table.Row>
                 <Table.ColumnHeader>ゾーン名</Table.ColumnHeader>

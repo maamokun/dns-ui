@@ -101,7 +101,9 @@ pub fn build_router(state: AppState) -> Router {
         )
         .route(
             "/servers/{server_id}/zones/{zone_id}",
-            get(pdns::handlers::get_zone).delete(pdns::handlers::delete_zone),
+            get(pdns::handlers::get_zone)
+                .put(pdns::handlers::update_zone)
+                .delete(pdns::handlers::delete_zone),
         )
         .route(
             "/servers/{server_id}/zones/{zone_id}/import-bind",
@@ -133,7 +135,7 @@ pub fn build_router(state: AppState) -> Router {
         )
         .route(
             "/servers/{server_id}/zones/{zone_id}/metadata/{kind}",
-            put(pdns::handlers::set_zone_metadata),
+            put(pdns::handlers::set_zone_metadata).delete(pdns::handlers::delete_zone_metadata),
         )
         .route(
             "/servers/{server_id}/zones/{zone_id}/cryptokeys",

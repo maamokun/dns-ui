@@ -573,6 +573,37 @@ pub async fn export_zone(
     Ok(Json(serde_json::json!({ "zone": bind_text })))
 }
 
+pub async fn update_zone(
+    State(state): State<AppState>,
+    auth: AuthenticatedUser,
+    Path((server_id, zone_id)): Path<(String, String)>,
+    Json(req): Json<UpdateZoneRequest>,
+) -> AppResult<Json<serde_json::Value>> {
+    auth.require_role_at_least("operator")?;
+    let (_, client) = resolve_pdns_client(&state, &server_id).await?;
+    client.update_zone(&zone_id, &req).await?;
+
+    audit::record_event(
+        &state.pool,
+        Some(&auth.user.id),
+        Some(&auth.user.username),
+        "zone_updated",
+        "success",
+        &auth.ip_address,
+        &auth.user_agent,
+        Some(&zone_id),
+        Some(serde_json::json!({
+            "server_id": server_id,
+            "master_tsig_key_ids": req.master_tsig_key_ids,
+            "slave_tsig_key_ids": req.slave_tsig_key_ids,
+            "kind": req.kind,
+        })),
+    )
+    .await;
+
+    Ok(Json(serde_json::json!({ "ok": true })))
+}
+
 pub async fn list_zone_metadata(
     State(state): State<AppState>,
     _auth: AuthenticatedUser,
@@ -606,6 +637,31 @@ pub async fn set_zone_metadata(
     .await;
 
     Ok(Json(updated))
+}
+
+pub async fn delete_zone_metadata(
+    State(state): State<AppState>,
+    auth: AuthenticatedUser,
+    Path((server_id, zone_id, kind)): Path<(String, String, String)>,
+) -> AppResult<Json<serde_json::Value>> {
+    auth.require_role_at_least("operator")?;
+    let (_, client) = resolve_pdns_client(&state, &server_id).await?;
+    client.delete_metadata(&zone_id, &kind).await?;
+
+    audit::record_event(
+        &state.pool,
+        Some(&auth.user.id),
+        Some(&auth.user.username),
+        "zone_metadata_deleted",
+        "success",
+        &auth.ip_address,
+        &auth.user_agent,
+        Some(&zone_id),
+        Some(serde_json::json!({ "kind": kind })),
+    )
+    .await;
+
+    Ok(Json(serde_json::json!({ "ok": true })))
 }
 
 pub async fn list_tsigkeys(

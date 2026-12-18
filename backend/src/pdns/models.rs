@@ -106,6 +106,27 @@ pub struct CreateZoneRequest {
     pub rrsets: Vec<RRSet>,
 }
 
+/// PowerDNS Authoritative v5.1.x `PUT /api/v1/servers/{server_id}/zones/{zone_id}` payload.
+/// Used for modifying zone-level attributes including `master_tsig_key_ids` (TSIG-ALLOW-AXFR)
+/// and `slave_tsig_key_ids` (AXFR-MASTER-TSIG, which is read-only on `/metadata`).
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+pub struct UpdateZoneRequest {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub kind: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub masters: Option<Vec<String>>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub account: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub soa_edit_api: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub api_rectify: Option<bool>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub master_tsig_key_ids: Option<Vec<String>>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub slave_tsig_key_ids: Option<Vec<String>>,
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct RRSet {
     pub name: String,

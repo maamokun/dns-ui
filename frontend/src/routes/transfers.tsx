@@ -254,7 +254,7 @@ function TransfersPage() {
       {/* Flat Transfer Runner Form */}
       <form onSubmit={handleRunTransfer}>
         <VStack align="stretch" gap="5">
-          <HStack gap="2">
+          <HStack gap="2" wrap="wrap">
             <Button
               id="mode-axfr-btn"
               size="sm"
@@ -277,7 +277,11 @@ function TransfersPage() {
             </Button>
           </HStack>
 
-          <Grid templateColumns={{ base: '1fr', md: '2fr 1.2fr 1fr 1fr' }} gap="4" alignItems="end">
+          <Grid
+            templateColumns={{ base: '1fr', sm: 'repeat(2, 1fr)', lg: '2fr 1.2fr 1fr 1fr' }}
+            gap="4"
+            alignItems="end"
+          >
             <Field.Root required>
               <Field.Label fontSize="xs" whiteSpace="nowrap">
                 対象ゾーン名 (FQDN)

@@ -1,6 +1,6 @@
 services:
   pdns-auth:
-    image: powerdns/pdns-auth-49:latest
+    image: powerdns/pdns-auth-51:latest
     container_name: pdns-auth-server
     ports:
       - "5354:53/tcp"
@@ -21,7 +21,6 @@ services:
       - --secondary=yes
       - --allow-axfr-ips=0.0.0.0/0
       - --disable-axfr=no
-      - --ixfr=yes
     volumes:
       - pdns_sqlite_data:/var/lib/powerdns
 

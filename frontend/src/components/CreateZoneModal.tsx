@@ -109,9 +109,9 @@ export function CreateZoneModal({ open, onClose, onCreate }: Props) {
                         value={kind}
                         onChange={(e) => setKind(e.target.value)}
                       >
-                        <option value="Master">Master (Primary — AXFR/IXFR配信可)</option>
-                        <option value="Native">Native (DBレプリケーション)</option>
-                        <option value="Slave">Slave (Secondary — AXFR/IXFR受信)</option>
+                        <option value="Master">Master (Primary — AXFR 配信・NOTIFY)</option>
+                        <option value="Native">Native (DB レプリケーション)</option>
+                        <option value="Slave">Slave (Secondary — AXFR/IXFR 受信)</option>
                       </select>
                     </Field.Root>
 

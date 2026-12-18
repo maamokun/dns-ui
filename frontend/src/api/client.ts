@@ -201,6 +201,8 @@ export interface Zone {
   soa_edit_api?: string;
   api_rectify: boolean;
   account?: string;
+  master_tsig_key_ids?: string[];
+  slave_tsig_key_ids?: string[];
 }
 
 export interface ZoneMetadata {
