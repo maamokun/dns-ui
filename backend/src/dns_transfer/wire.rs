@@ -12,7 +12,7 @@ use subtle::ConstantTimeEq;
 use tokio::{
     io::{AsyncReadExt, AsyncWriteExt},
     net::TcpStream,
-    time::timeout,
+    time::{timeout, timeout_at},
 };
 
 use crate::error::{AppError, AppResult};
@@ -41,6 +41,12 @@ pub const QTYPE_CAA: u16 = 257;
 
 pub const CLASS_IN: u16 = 1;
 pub const CLASS_ANY: u16 = 255;
+
+// Per-transfer bounds. A 1M-record zone is roughly 30-250 MiB on the wire
+// (plain vs. DNSSEC-signed), so real zones fit well inside these.
+const MAX_TRANSFER_RECORDS: usize = 1_000_000;
+const MAX_TRANSFER_BYTES: usize = 256 * 1024 * 1024;
+const MAX_TRANSFER_DURATION: Duration = Duration::from_secs(600);
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct TsigConfig {
@@ -785,9 +791,43 @@ async fn send_tcp_dns_message(stream: &mut TcpStream, msg: &[u8]) -> AppResult<(
     Ok(())
 }
 
-async fn read_tcp_dns_message(stream: &mut TcpStream) -> AppResult<Option<Vec<u8>>> {
+fn read_deadline(transfer_deadline: Instant) -> tokio::time::Instant {
+    tokio::time::Instant::from_std(transfer_deadline.min(Instant::now() + Duration::from_secs(10)))
+}
+
+fn read_timeout_error(transfer_deadline: Instant, msg: &str) -> AppError {
+    if Instant::now() >= transfer_deadline {
+        AppError::DnsTransfer(format!(
+            "DNS transfer exceeded the {}-second time limit",
+            MAX_TRANSFER_DURATION.as_secs()
+        ))
+    } else {
+        AppError::DnsTransfer(msg.to_string())
+    }
+}
+
+fn check_record_limit(count: usize) -> AppResult<()> {
+    if count > MAX_TRANSFER_RECORDS {
+        return Err(AppError::DnsTransfer(format!(
+            "DNS transfer exceeded the record limit ({} records)",
+            MAX_TRANSFER_RECORDS
+        )));
+    }
+    Ok(())
+}
+
+async fn read_tcp_dns_message(
+    stream: &mut TcpStream,
+    transfer_deadline: Instant,
+    bytes_read: &mut usize,
+) -> AppResult<Option<Vec<u8>>> {
     let mut len_buf = [0u8; 2];
-    match timeout(Duration::from_secs(10), stream.read_exact(&mut len_buf)).await {
+    match timeout_at(
+        read_deadline(transfer_deadline),
+        stream.read_exact(&mut len_buf),
+    )
+    .await
+    {
         Ok(Ok(_)) => {}
         Ok(Err(e)) if e.kind() == std::io::ErrorKind::UnexpectedEof => return Ok(None),
         Ok(Err(e)) => {
@@ -797,8 +837,9 @@ async fn read_tcp_dns_message(stream: &mut TcpStream) -> AppResult<Option<Vec<u8
             )))
         }
         Err(_) => {
-            return Err(AppError::DnsTransfer(
-                "Timed out waiting for DNS transfer response".to_string(),
+            return Err(read_timeout_error(
+                transfer_deadline,
+                "Timed out waiting for DNS transfer response",
             ))
         }
     }
@@ -806,11 +847,21 @@ async fn read_tcp_dns_message(stream: &mut TcpStream) -> AppResult<Option<Vec<u8
     if msg_len == 0 {
         return Ok(None);
     }
+    *bytes_read += 2 + msg_len;
+    if *bytes_read > MAX_TRANSFER_BYTES {
+        return Err(AppError::DnsTransfer(format!(
+            "DNS transfer exceeded the size limit ({} MiB)",
+            MAX_TRANSFER_BYTES / (1024 * 1024)
+        )));
+    }
     let mut buf = vec![0u8; msg_len];
-    timeout(Duration::from_secs(10), stream.read_exact(&mut buf))
-        .await
-        .map_err(|_| AppError::DnsTransfer("Timed out reading DNS message body".to_string()))?
-        .map_err(|e| AppError::DnsTransfer(format!("TCP read body failed: {}", e)))?;
+    timeout_at(
+        read_deadline(transfer_deadline),
+        stream.read_exact(&mut buf),
+    )
+    .await
+    .map_err(|_| read_timeout_error(transfer_deadline, "Timed out reading DNS message body"))?
+    .map_err(|e| AppError::DnsTransfer(format!("TCP read body failed: {}", e)))?;
     Ok(Some(buf))
 }
 
@@ -848,7 +899,9 @@ pub async fn execute_axfr(
     let mut messages_received = 0usize;
     let mut tsig_verified = false;
 
-    while let Some(raw) = read_tcp_dns_message(&mut stream).await? {
+    let deadline = start + MAX_TRANSFER_DURATION;
+    let mut bytes_read = 0usize;
+    while let Some(raw) = read_tcp_dns_message(&mut stream, deadline, &mut bytes_read).await? {
         messages_received += 1;
         let parsed = parse_message(&raw)?;
 
@@ -894,8 +947,9 @@ pub async fn execute_axfr(
             }
             records.push(rec);
         }
+        check_record_limit(records.len())?;
 
-        if finished || messages_received > 10_000 {
+        if finished {
             break;
         }
     }
@@ -957,7 +1011,9 @@ pub async fn execute_ixfr(
     let mut is_incremental_hint: Option<bool> = None;
     let mut soa_seen_count = 0usize;
 
-    while let Some(raw) = read_tcp_dns_message(&mut stream).await? {
+    let deadline = start + MAX_TRANSFER_DURATION;
+    let mut bytes_read = 0usize;
+    while let Some(raw) = read_tcp_dns_message(&mut stream, deadline, &mut bytes_read).await? {
         messages_received += 1;
         let parsed = parse_message(&raw)?;
 
@@ -1038,12 +1094,14 @@ pub async fn execute_ixfr(
             }
         }
 
+        check_record_limit(raw_answers.len())?;
+
         // Single-message single-SOA response means zone is already up to date (RFC 1995 Section 2)
         if raw_answers.len() == 1 && server_serial.map_or(false, |s| s <= client_serial) {
             break;
         }
 
-        if finished || messages_received > 10_000 {
+        if finished {
             break;
         }
     }
@@ -1203,5 +1261,125 @@ mod tests {
         assert_eq!(mac.len(), 32);
         // ARCOUNT should be 1
         assert_eq!(u16::from_be_bytes([q[10], q[11]]), 1);
+    }
+
+    fn soa_rr(serial: u32) -> Vec<u8> {
+        let mut rd = vec![0, 0]; // mname ".", rname "."
+        for v in [serial, 0, 0, 0, 0] {
+            rd.extend_from_slice(&v.to_be_bytes());
+        }
+        let mut rr = encode_dns_name("test.example.").unwrap();
+        rr.extend_from_slice(&QTYPE_SOA.to_be_bytes());
+        rr.extend_from_slice(&CLASS_IN.to_be_bytes());
+        rr.extend_from_slice(&0u32.to_be_bytes());
+        rr.extend_from_slice(&(rd.len() as u16).to_be_bytes());
+        rr.extend_from_slice(&rd);
+        rr
+    }
+
+    fn a_rr() -> Vec<u8> {
+        let mut rr = vec![0]; // owner "."
+        rr.extend_from_slice(&QTYPE_A.to_be_bytes());
+        rr.extend_from_slice(&CLASS_IN.to_be_bytes());
+        rr.extend_from_slice(&0u32.to_be_bytes());
+        rr.extend_from_slice(&4u16.to_be_bytes());
+        rr.extend_from_slice(&[192, 0, 2, 1]);
+        rr
+    }
+
+    /// A response with no question section, `answers` in the answer section and
+    /// `additional` (pre-encoded RRs, counted as `arcount`) after it.
+    fn response(answers: &[Vec<u8>], additional: &[u8], arcount: u16) -> Vec<u8> {
+        let mut msg = vec![0, 0, 0x84, 0x00, 0, 0];
+        msg.extend_from_slice(&(answers.len() as u16).to_be_bytes());
+        msg.extend_from_slice(&0u16.to_be_bytes());
+        msg.extend_from_slice(&arcount.to_be_bytes());
+        for rr in answers {
+            msg.extend_from_slice(rr);
+        }
+        msg.extend_from_slice(additional);
+        msg
+    }
+
+    /// Plays a DNS server on localhost: reads the query, then writes each message
+    /// `next` yields until it returns None or the client hangs up.
+    async fn serve<F>(mut next: F) -> u16
+    where
+        F: FnMut(&[u8]) -> Option<Vec<u8>> + Send + 'static,
+    {
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let port = listener.local_addr().unwrap().port();
+        tokio::spawn(async move {
+            let (mut stream, _) = listener.accept().await.unwrap();
+            let mut len = [0u8; 2];
+            stream.read_exact(&mut len).await.unwrap();
+            let mut query = vec![0u8; u16::from_be_bytes(len) as usize];
+            stream.read_exact(&mut query).await.unwrap();
+            while let Some(msg) = next(&query) {
+                let mut framed = (msg.len() as u16).to_be_bytes().to_vec();
+                framed.extend_from_slice(&msg);
+                if stream.write_all(&framed).await.is_err() {
+                    return;
+                }
+            }
+        });
+        port
+    }
+
+    #[tokio::test]
+    async fn endless_transfer_stream_hits_byte_cap() {
+        // Opening SOA, then an endless run of ~64 KiB messages that carry no records.
+        let mut padding = vec![0]; // owner "."
+        padding.extend_from_slice(&65280u16.to_be_bytes()); // private-use type
+        padding.extend_from_slice(&CLASS_IN.to_be_bytes());
+        padding.extend_from_slice(&0u32.to_be_bytes());
+        padding.extend_from_slice(&65000u16.to_be_bytes());
+        padding.extend_from_slice(&[0u8; 65000]);
+        let mut sent_soa = false;
+        let port = serve(move |_| {
+            if !sent_soa {
+                sent_soa = true;
+                return Some(response(&[soa_rr(1)], &[], 0));
+            }
+            Some(response(&[], &padding, 1))
+        })
+        .await;
+
+        let err = execute_axfr("127.0.0.1", port, "test.example.", None)
+            .await
+            .unwrap_err();
+        assert!(err.to_string().contains("size limit"), "{err}");
+    }
+
+    #[tokio::test]
+    async fn oversized_transfer_hits_record_cap() {
+        let per_message = 4000;
+        let messages = MAX_TRANSFER_RECORDS / per_message + 2;
+        let batch: Vec<Vec<u8>> = (0..per_message).map(|_| a_rr()).collect();
+        for ixfr in [false, true] {
+            let batch = batch.clone();
+            let mut sent = 0;
+            let port = serve(move |_| {
+                sent += 1;
+                match sent {
+                    1 => Some(response(&[soa_rr(2)], &[], 0)),
+                    n if n <= messages => Some(response(&batch, &[], 0)),
+                    _ => None,
+                }
+            })
+            .await;
+            let err = if ixfr {
+                execute_ixfr("127.0.0.1", port, "test.example.", 1, None)
+                    .await
+                    .map(|_| ())
+                    .unwrap_err()
+            } else {
+                execute_axfr("127.0.0.1", port, "test.example.", None)
+                    .await
+                    .map(|_| ())
+                    .unwrap_err()
+            };
+            assert!(err.to_string().contains("record limit"), "{err}");
+        }
     }
 }
