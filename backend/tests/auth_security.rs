@@ -408,3 +408,29 @@ async fn test_periodic_renewal_keeps_csrf_and_honours_previous_cookie() {
         .unwrap();
     assert_eq!(me_status(&app, &renewed).await, StatusCode::UNAUTHORIZED);
 }
+
+// A16: when the extractor renews and the handler rotates in the same request, the browser
+// must end up with the handler's cookie, not the renewal's already-dead one.
+#[tokio::test]
+async fn test_handler_rotation_cookie_wins_over_periodic_renewal() {
+    let (app, _state) = setup_app(|c| c.session_renewal_interval_secs = 0).await;
+    let admin = create_admin(&app).await;
+    let resp = send(
+        &app,
+        authed("POST", "/api/auth/reauth", &admin)
+            .body(Body::from(json!({ "current_password": PASSWORD }).to_string()))
+            .unwrap(),
+    )
+    .await;
+    assert_eq!(resp.status(), StatusCode::OK);
+    let sid_cookies = resp
+        .headers()
+        .get_all(header::SET_COOKIE)
+        .iter()
+        .filter(|v| v.to_str().unwrap().starts_with("sid="))
+        .count();
+    assert_eq!(sid_cookies, 1);
+    let cookie = sid_cookie(&resp).unwrap();
+    let csrf = read_json(resp).await["csrf_token"].as_str().unwrap().to_string();
+    assert_eq!(me_status(&app, &Session { cookie, csrf }).await, StatusCode::OK);
+}

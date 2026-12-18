@@ -402,7 +402,15 @@ pub async fn security_headers_middleware(
         headers.insert(header::PRAGMA, HeaderValue::from_static("no-cache"));
     }
 
-    if let Some(new_raw) = slot.0.lock().await.take() {
+    // A handler that rotated the session itself already set the live cookie; the renewal
+    // token it replaced is dead and must not be appended after it.
+    let cookie_prefix = format!("{}=", state.config.session_cookie_name());
+    let handler_set_session_cookie = headers
+        .get_all(header::SET_COOKIE)
+        .iter()
+        .any(|v| v.as_bytes().starts_with(cookie_prefix.as_bytes()));
+
+    if let Some(new_raw) = slot.0.lock().await.take().filter(|_| !handler_set_session_cookie) {
         let cookie = build_session_cookie(&state.config, new_raw);
         if let Ok(val) = HeaderValue::from_str(&cookie.to_string()) {
             headers.append(header::SET_COOKIE, val);
