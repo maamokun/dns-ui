@@ -281,8 +281,8 @@ export function ZoneFileImportModal({
             borderRadius="xl"
             boxShadow="xl"
             maxW="980px"
-            w="96vw"
-            maxH="90vh"
+            w="full"
+            maxH="90dvh"
             display="flex"
             flexDirection="column"
             overflow="hidden"
@@ -984,7 +984,7 @@ export function ZoneFileImportModal({
                 flexWrap="wrap"
                 gap="2"
               >
-                <Text fontSize="xs" color="#64748B" className="mono">
+                <Text fontSize="xs" color="#64748B" className="mono" wordBreak="break-all">
                   {preview
                     ? `${preview.origin} · ${preview.rrsets.length.toLocaleString()} RRsets (${preview.record_count.toLocaleString()} records)`
                     : contentStats.lines > 0
@@ -992,7 +992,7 @@ export function ZoneFileImportModal({
                       : 'ファイルを選択または貼り付けてください'}
                 </Text>
 
-                <HStack gap="2">
+                <HStack gap="2" wrap="wrap" justify="flex-end">
                   <Button
                     type="button"
                     variant="outline"

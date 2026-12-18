@@ -159,27 +159,31 @@ export function Layout({ children }: { children: React.ReactNode }) {
   );
 
   return (
-    <Flex minH="100vh" bg="#FFFFFF" direction={{ base: 'column', lg: 'row' }}>
+    <Flex minH="100dvh" w="full" maxW="100%" bg="#FFFFFF" direction={{ base: 'column', lg: 'row' }}>
       {/* Mobile / Tablet Top Navigation Bar (< lg) */}
       <Flex
         as="header"
         display={{ base: 'flex', lg: 'none' }}
         align="center"
         justify="space-between"
-        px="4"
+        px="3"
         h="56px"
+        w="full"
+        minW="0"
+        gap="2"
         bg="#F8FAFC"
         borderBottom="1px solid #E2E8F0"
         position="sticky"
         top="0"
         zIndex={30}
       >
-        <HStack gap="2.5">
+        <HStack gap="2" minW="0" flex="1">
           <Button
             id="mobile-menu-toggle"
             size="sm"
             variant="ghost"
             px="2"
+            flexShrink={0}
             aria-label="メニューを開く"
             onClick={() => setMobileMenuOpen(true)}
           >
@@ -188,6 +192,7 @@ export function Layout({ children }: { children: React.ReactNode }) {
           <Flex
             w="28px"
             h="28px"
+            flexShrink={0}
             borderRadius="6px"
             bg="#0F766E"
             color="white"
@@ -199,14 +204,14 @@ export function Layout({ children }: { children: React.ReactNode }) {
           >
             DNS
           </Flex>
-          <Text fontWeight="700" fontSize="sm" color="#0F172A">
+          <Text fontWeight="700" fontSize="sm" color="#0F172A" truncate>
             PowerDNS Control
           </Text>
         </HStack>
 
         {session && (
-          <HStack gap="2">
-            <Badge size="xs" colorPalette="teal" variant="subtle">
+          <HStack gap="1.5" flexShrink={0}>
+            <Badge size="xs" colorPalette="teal" variant="subtle" maxW="96px" truncate>
               {session.user.username}
             </Badge>
             <Button
@@ -328,10 +333,12 @@ export function Layout({ children }: { children: React.ReactNode }) {
         as="main"
         flex="1"
         minW="0"
+        w="full"
+        maxW="100%"
         px={{ base: '4', sm: '6', lg: '10' }}
         py={{ base: '5', lg: '8' }}
       >
-        <Box maxW="1160px" mx="auto">
+        <Box maxW="1160px" mx="auto" w="full" minW="0">
           {children}
         </Box>
       </Box>

@@ -5,6 +5,7 @@ import {
   Button,
   Dialog,
   Field,
+  Grid,
   HStack,
   Input,
   Portal,
@@ -133,18 +134,38 @@ export function RecordEditorModal({ open, zoneName, initialRRSet, onClose, onSav
         if (!d.open) onClose();
       }}
       placement="center"
+      scrollBehavior="inside"
     >
       <Portal>
         <Dialog.Backdrop bg="blackAlpha.500" backdropFilter="blur(2px)" />
-        <Dialog.Positioner>
-          <Dialog.Content bg="white" borderRadius="xl" boxShadow="xl" maxW="600px" w="94vw">
-            <form onSubmit={handleSubmit}>
-              <Dialog.Header>
+        <Dialog.Positioner p="3">
+          <Dialog.Content
+            bg="white"
+            borderRadius="xl"
+            boxShadow="xl"
+            maxW="600px"
+            w="full"
+            maxH="90dvh"
+            display="flex"
+            flexDirection="column"
+            overflow="hidden"
+          >
+            <form
+              onSubmit={handleSubmit}
+              style={{
+                display: 'flex',
+                flexDirection: 'column',
+                flex: 1,
+                minHeight: 0,
+                overflow: 'hidden',
+              }}
+            >
+              <Dialog.Header flexShrink={0}>
                 <Dialog.Title fontSize="lg">
                   {initialRRSet ? 'RRset 編集' : '新規 RRset 追加'}
                 </Dialog.Title>
               </Dialog.Header>
-              <Dialog.Body>
+              <Dialog.Body flex="1" minH="0" overflowY="auto">
                 <VStack align="stretch" gap="4">
                   {error && (
                     <Alert.Root status="error" size="sm">
@@ -153,8 +174,13 @@ export function RecordEditorModal({ open, zoneName, initialRRSet, onClose, onSav
                     </Alert.Root>
                   )}
 
-                  <HStack gap="3" align="flex-start">
-                    <Field.Root flex="2" required>
+                  <Grid
+                    templateColumns={{ base: 'minmax(0, 1fr)', sm: '2fr 1fr 100px' }}
+                    gap="3"
+                    alignItems="start"
+                    w="full"
+                  >
+                    <Field.Root required minW="0">
                       <Field.Label fontSize="sm">レコード名 (FQDN または相対名)</Field.Label>
                       <Input
                         id="rr-name-input"
@@ -169,7 +195,7 @@ export function RecordEditorModal({ open, zoneName, initialRRSet, onClose, onSav
                       </Field.HelperText>
                     </Field.Root>
 
-                    <Field.Root flex="1" required>
+                    <Field.Root required minW="0">
                       <Field.Label fontSize="sm">タイプ</Field.Label>
                       <select
                         id="rr-type-select"
@@ -186,7 +212,7 @@ export function RecordEditorModal({ open, zoneName, initialRRSet, onClose, onSav
                       </select>
                     </Field.Root>
 
-                    <Field.Root w="100px" required>
+                    <Field.Root required minW="0">
                       <Field.Label fontSize="sm">TTL (秒)</Field.Label>
                       <Input
                         id="rr-ttl-input"
@@ -197,14 +223,15 @@ export function RecordEditorModal({ open, zoneName, initialRRSet, onClose, onSav
                         onChange={(e) => setTtl(e.target.value)}
                       />
                     </Field.Root>
-                  </HStack>
+                  </Grid>
 
-                  <Box>
-                    <HStack justify="space-between" mb="2">
+                  <Box minW="0">
+                    <HStack justify="space-between" mb="2" wrap="wrap" gap="2">
                       <Text fontSize="sm" fontWeight="500">
                         レコード値 (RDATA)
                       </Text>
                       <Button
+                        type="button"
                         size="xs"
                         variant="outline"
                         onClick={() =>
@@ -220,6 +247,7 @@ export function RecordEditorModal({ open, zoneName, initialRRSet, onClose, onSav
                           <Input
                             className="mono"
                             size="sm"
+                            minW="0"
                             placeholder={PLACEHOLDERS[rtype] || 'record content'}
                             value={rec.content}
                             onChange={(e) => {
@@ -229,7 +257,9 @@ export function RecordEditorModal({ open, zoneName, initialRRSet, onClose, onSav
                             }}
                           />
                           <Button
+                            type="button"
                             size="xs"
+                            flexShrink={0}
                             variant={rec.disabled ? 'solid' : 'outline'}
                             colorPalette={rec.disabled ? 'orange' : 'gray'}
                             onClick={() => {
@@ -242,7 +272,9 @@ export function RecordEditorModal({ open, zoneName, initialRRSet, onClose, onSav
                           </Button>
                           {records.length > 1 && (
                             <Button
+                              type="button"
                               size="xs"
+                              flexShrink={0}
                               variant="ghost"
                               colorPalette="red"
                               onClick={() => setRecords((prev) => prev.filter((_, i) => i !== idx))}
@@ -265,8 +297,8 @@ export function RecordEditorModal({ open, zoneName, initialRRSet, onClose, onSav
                   </Field.Root>
                 </VStack>
               </Dialog.Body>
-              <Dialog.Footer gap="2">
-                <Button variant="outline" onClick={onClose} disabled={saving}>
+              <Dialog.Footer gap="2" flexShrink={0} flexWrap="wrap">
+                <Button type="button" variant="outline" onClick={onClose} disabled={saving}>
                   キャンセル
                 </Button>
                 <Button

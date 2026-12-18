@@ -126,17 +126,23 @@ function ZonesPage() {
   });
 
   return (
-    <VStack align="stretch" gap="6">
-      <Flex justify="space-between" align="flex-end" wrap="wrap" gap="3">
-        <Box>
-          <Heading as="h1" size="xl" color="#0F172A">
+    <VStack align="stretch" gap="6" w="full" minW="0">
+      <Flex
+        justify="space-between"
+        align={{ base: 'stretch', md: 'flex-end' }}
+        direction={{ base: 'column', md: 'row' }}
+        gap="3"
+        minW="0"
+      >
+        <Box minW="0">
+          <Heading as="h1" size={{ base: 'lg', md: 'xl' }} color="#0F172A">
             ゾーン管理
           </Heading>
           <Text fontSize="sm" color="#64748B" mt="0.5">
             権威ゾーンの一覧・作成・NOTIFY・AXFR Retrieve を管理します
           </Text>
         </Box>
-        <HStack gap="2">
+        <HStack gap="2" wrap="wrap">
           <Button variant="ghost" size="sm" onClick={loadZones} loading={loading}>
             <RefreshCw size={14} /> 更新
           </Button>
@@ -180,7 +186,7 @@ function ZonesPage() {
         </Alert.Root>
       )}
 
-      <HStack gap="3" wrap="wrap">
+      <HStack gap="3" wrap="wrap" w="full">
         <Input
           id="zone-filter-input"
           w={{ base: 'full', sm: '280px' }}
@@ -212,7 +218,7 @@ function ZonesPage() {
       {loading ? (
         <Spinner size="sm" color="#0F766E" />
       ) : (
-        <Box overflowX="auto">
+        <Box overflowX="auto" w="full" maxW="100%">
           <Table.Root size="sm" minW="640px">
             <Table.Header>
               <Table.Row>

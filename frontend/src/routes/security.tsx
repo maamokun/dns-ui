@@ -234,17 +234,23 @@ function SecurityPage() {
   const minPwLen = session?.user.mfa_enabled ? 8 : 15;
 
   return (
-    <VStack align="stretch" gap="7">
-      <Flex justify="space-between" align="flex-end" wrap="wrap" gap="3">
-        <Box>
-          <Heading as="h1" size="xl" color="#0F172A">
+    <VStack align="stretch" gap="7" w="full" minW="0">
+      <Flex
+        justify="space-between"
+        align={{ base: 'stretch', md: 'flex-end' }}
+        direction={{ base: 'column', md: 'row' }}
+        gap="3"
+        minW="0"
+      >
+        <Box minW="0">
+          <Heading as="h1" size={{ base: 'lg', md: 'xl' }} color="#0F172A">
             認証・セッション管理 (OWASP 準拠)
           </Heading>
           <Text fontSize="sm" color="#64748B" mt="0.5">
             OWASP Authentication &amp; Session Management Cheat Sheet に準拠した認証・セッション・監査ログを管理します
           </Text>
         </Box>
-        <HStack gap="2">
+        <HStack gap="2" wrap="wrap">
           <Button size="sm" variant="outline" onClick={() => void requestReauth()}>
             <ShieldAlert size={14} /> ステップアップ再認証
           </Button>
@@ -257,59 +263,61 @@ function SecurityPage() {
       {error && (
         <Alert.Root status="error">
           <Alert.Indicator />
-          <Alert.Title>{error}</Alert.Title>
+          <Alert.Title wordBreak="break-word">{error}</Alert.Title>
         </Alert.Root>
       )}
       {notice && (
         <Alert.Root status="success">
           <Alert.Indicator />
-          <Alert.Title>{notice}</Alert.Title>
+          <Alert.Title wordBreak="break-word">{notice}</Alert.Title>
         </Alert.Root>
       )}
 
       {/* Single flat session telemetry strip (responsive) */}
       {session && (
         <Grid
-          templateColumns={{ base: 'repeat(2, 1fr)', lg: 'repeat(4, 1fr)' }}
+          templateColumns={{ base: 'repeat(2, minmax(0, 1fr))', lg: 'repeat(4, minmax(0, 1fr))' }}
           gap={{ base: '4', md: '6' }}
           py="4"
           borderTop="1px solid #E2E8F0"
           borderBottom="1px solid #E2E8F0"
+          w="full"
+          minW="0"
         >
-          <Box>
+          <Box minW="0">
             <Text fontSize="11px" color="#64748B" fontWeight="600" textTransform="uppercase">
               セッション保護方式
             </Text>
-            <Text fontSize="sm" fontWeight="700" mt="1" color="#0F766E">
+            <Text fontSize="sm" fontWeight="700" mt="1" color="#0F766E" wordBreak="break-word">
               256-bit Opaque + SHA-256
             </Text>
-            <Text fontSize="xs" color="#64748B">
+            <Text fontSize="xs" color="#64748B" wordBreak="break-word">
               HttpOnly / SameSite=Strict / CSRF
             </Text>
           </Box>
-          <Box borderLeft={{ lg: '1px solid #E2E8F0' }} pl={{ lg: '6' }}>
+          <Box minW="0" borderLeft={{ lg: '1px solid #E2E8F0' }} pl={{ lg: '6' }}>
             <Text fontSize="11px" color="#64748B" fontWeight="600" textTransform="uppercase">
               アイドルタイムアウト
             </Text>
-            <Text fontSize="sm" fontWeight="700" mt="1" className="mono">
+            <Text fontSize="sm" fontWeight="700" mt="1" className="mono" wordBreak="break-word">
               {new Date(session.idle_expires_at).toLocaleTimeString('ja-JP')}
             </Text>
             <Text fontSize="xs" color="#64748B">
               自動延長・定期ローテーション
             </Text>
           </Box>
-          <Box borderLeft={{ lg: '1px solid #E2E8F0' }} pl={{ lg: '6' }}>
+          <Box minW="0" borderLeft={{ lg: '1px solid #E2E8F0' }} pl={{ lg: '6' }}>
             <Text fontSize="11px" color="#64748B" fontWeight="600" textTransform="uppercase">
               絶対タイムアウト
             </Text>
-            <Text fontSize="sm" fontWeight="700" mt="1" className="mono">
+            <Text fontSize="sm" fontWeight="700" mt="1" className="mono" wordBreak="break-word">
               {new Date(session.absolute_expires_at).toLocaleString('ja-JP')}
             </Text>
             <Text fontSize="xs" color="#64748B">
               最大セッション寿命
             </Text>
           </Box>
-          <Box borderLeft={{ lg: '1px solid #E2E8F0' }} pl={{ lg: '6' }}>
+          <Box minW="0" borderLeft={{ lg: '1px solid #E2E8F0' }} pl={{ lg: '6' }}>
             <Text fontSize="11px" color="#64748B" fontWeight="600" textTransform="uppercase">
               機密操作の再認証状態
             </Text>
@@ -326,13 +334,15 @@ function SecurityPage() {
       )}
 
       {/* Responsive horizontally-scrollable underline tabs */}
-      <Tabs.Root defaultValue="account" variant="line">
+      <Tabs.Root defaultValue="account" variant="line" w="full" minW="0">
         <Tabs.List
           borderBottom="1px solid #E2E8F0"
           overflowX="auto"
           overflowY="hidden"
           whiteSpace="nowrap"
           flexWrap="nowrap"
+          w="full"
+          maxW="100%"
         >
           <Tabs.Trigger value="account" flexShrink={0}>
             パスワード &amp; MFA
@@ -352,11 +362,11 @@ function SecurityPage() {
           )}
         </Tabs.List>
 
-        <Box pt="6">
+        <Box pt="6" w="full" minW="0">
           {/* Tab 1: Password & MFA */}
           <Tabs.Content value="account">
-            <Grid templateColumns={{ base: '1fr', lg: '1fr 1fr' }} gap="10">
-              <Box>
+            <Grid templateColumns={{ base: 'minmax(0, 1fr)', lg: '1fr 1fr' }} gap="10" w="full">
+              <Box minW="0">
                 <Heading as="h2" size="md" mb="1.5">
                   パスワード変更
                 </Heading>
@@ -415,6 +425,7 @@ function SecurityPage() {
               </Box>
 
               <Box
+                minW="0"
                 borderTop={{ base: '1px solid #E2E8F0', lg: 'none' }}
                 pt={{ base: '6', lg: '0' }}
                 borderLeft={{ lg: '1px solid #E2E8F0' }}
@@ -438,20 +449,20 @@ function SecurityPage() {
                     </Button>
                   </VStack>
                 ) : mfaSecret ? (
-                  <VStack align="stretch" gap="4" pt="2">
+                  <VStack align="stretch" gap="4" pt="2" minW="0">
                     <Text fontSize="xs" fontWeight="600">
                       1. 以下のシークレットキーまたは otpauth URI を認証アプリに登録してください:
                     </Text>
-                    <Box>
+                    <Box minW="0">
                       <Text fontSize="11px" color="#64748B">
                         Base32 Secret:
                       </Text>
-                      <Code className="mono" fontSize="sm" p="2" display="block" mt="1">
+                      <Code className="mono" fontSize="sm" p="2" display="block" mt="1" wordBreak="break-all">
                         {mfaSecret}
                       </Code>
                     </Box>
                     {mfaUri && (
-                      <Box>
+                      <Box minW="0">
                         <Text fontSize="11px" color="#64748B">
                           otpauth URI:
                         </Text>
@@ -464,13 +475,14 @@ function SecurityPage() {
                       <HStack gap="2">
                         <Input
                           size="sm"
+                          minW="0"
                           className="mono"
                           maxLength={6}
                           placeholder="6桁のコード"
                           value={mfaCode}
                           onChange={(e) => setMfaCode(e.target.value)}
                         />
-                        <Button type="submit" bg="#0F766E" color="white" size="sm">
+                        <Button type="submit" bg="#0F766E" color="white" size="sm" flexShrink={0}>
                           確認して有効化
                         </Button>
                       </HStack>
@@ -504,11 +516,11 @@ function SecurityPage() {
               <Text fontSize="sm" color="#475569">
                 現在有効なサーバーサイドセッション一覧です。不審な端末のセッションは即座に失効できます。
               </Text>
-              <Button size="xs" variant="outline" colorPalette="red" onClick={handleRevokeOthers}>
+              <Button size="xs" variant="outline" colorPalette="red" onClick={handleRevokeOthers} flexShrink={0}>
                 <LogOut size={13} /> 他の全セッションを失効
               </Button>
             </Flex>
-            <Box overflowX="auto">
+            <Box overflowX="auto" w="full" maxW="100%">
               <Table.Root size="sm" minW="620px">
                 <Table.Header>
                   <Table.Row>
@@ -568,13 +580,13 @@ function SecurityPage() {
           {/* Tab 3: Admin Users */}
           {isAdmin && (
             <Tabs.Content value="users">
-              <VStack align="stretch" gap="6">
-                <Box>
+              <VStack align="stretch" gap="6" minW="0">
+                <Box minW="0">
                   <Heading as="h3" size="sm" mb="3" color="#334155">
                     新規ユーザー作成 (要再認証)
                   </Heading>
                   <form onSubmit={handleCreateUser}>
-                    <Grid templateColumns={{ base: '1fr', md: '1fr 1.2fr 1.5fr 0.8fr auto' }} gap="3" alignItems="end">
+                    <Grid templateColumns={{ base: 'minmax(0, 1fr)', md: '1fr 1.2fr 1.5fr 0.8fr auto' }} gap="3" alignItems="end" w="full">
                       <Input
                         size="sm"
                         placeholder="username"
@@ -618,7 +630,7 @@ function SecurityPage() {
 
                 <Separator borderColor="#E2E8F0" />
 
-                <Box overflowX="auto">
+                <Box overflowX="auto" w="full" maxW="100%">
                   <Table.Root size="sm" minW="540px">
                     <Table.Header>
                       <Table.Row>
@@ -676,8 +688,8 @@ function SecurityPage() {
           {/* Tab 4: Security Audit Log */}
           {isAdmin && (
             <Tabs.Content value="audit">
-              <Box overflowX="auto" maxH="480px" overflowY="auto">
-                <Table.Root size="sm">
+              <Box overflowX="auto" maxH="480px" overflowY="auto" w="full" maxW="100%">
+                <Table.Root size="sm" minW="620px">
                   <Table.Header>
                     <Table.Row>
                       <Table.ColumnHeader>日時</Table.ColumnHeader>

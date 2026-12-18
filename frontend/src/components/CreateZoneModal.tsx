@@ -1,5 +1,5 @@
 import React, { useState } from 'react';
-import { Alert, Button, Dialog, Field, HStack, Input, Portal, VStack } from '@chakra-ui/react';
+import { Alert, Button, Dialog, Field, Grid, Input, Portal, VStack } from '@chakra-ui/react';
 
 interface Props {
   open: boolean;
@@ -71,16 +71,36 @@ export function CreateZoneModal({ open, onClose, onCreate }: Props) {
         if (!d.open) onClose();
       }}
       placement="center"
+      scrollBehavior="inside"
     >
       <Portal>
         <Dialog.Backdrop bg="blackAlpha.500" backdropFilter="blur(2px)" />
-        <Dialog.Positioner>
-          <Dialog.Content bg="white" borderRadius="xl" boxShadow="xl" maxW="520px" w="94vw">
-            <form onSubmit={handleSubmit}>
-              <Dialog.Header>
+        <Dialog.Positioner p="3">
+          <Dialog.Content
+            bg="white"
+            borderRadius="xl"
+            boxShadow="xl"
+            maxW="520px"
+            w="full"
+            maxH="90dvh"
+            display="flex"
+            flexDirection="column"
+            overflow="hidden"
+          >
+            <form
+              onSubmit={handleSubmit}
+              style={{
+                display: 'flex',
+                flexDirection: 'column',
+                flex: 1,
+                minHeight: 0,
+                overflow: 'hidden',
+              }}
+            >
+              <Dialog.Header flexShrink={0}>
                 <Dialog.Title fontSize="lg">新規ゾーン作成</Dialog.Title>
               </Dialog.Header>
-              <Dialog.Body>
+              <Dialog.Body flex="1" minH="0" overflowY="auto">
                 <VStack align="stretch" gap="4">
                   {error && (
                     <Alert.Root status="error" size="sm">
@@ -100,8 +120,8 @@ export function CreateZoneModal({ open, onClose, onCreate }: Props) {
                     />
                   </Field.Root>
 
-                  <HStack gap="3">
-                    <Field.Root flex="1">
+                  <Grid templateColumns={{ base: 'minmax(0, 1fr)', sm: '1fr 1fr' }} gap="3" w="full">
+                    <Field.Root minW="0">
                       <Field.Label fontSize="sm">ゾーン種別 (Kind)</Field.Label>
                       <select
                         id="new-zone-kind"
@@ -115,7 +135,7 @@ export function CreateZoneModal({ open, onClose, onCreate }: Props) {
                       </select>
                     </Field.Root>
 
-                    <Field.Root flex="1">
+                    <Field.Root minW="0">
                       <Field.Label fontSize="sm">SOA-EDIT-API</Field.Label>
                       <select
                         className="select-native mono"
@@ -128,7 +148,7 @@ export function CreateZoneModal({ open, onClose, onCreate }: Props) {
                         <option value="OFF">OFF</option>
                       </select>
                     </Field.Root>
-                  </HStack>
+                  </Grid>
 
                   {kind === 'Slave' ? (
                     <Field.Root required>
@@ -161,7 +181,7 @@ export function CreateZoneModal({ open, onClose, onCreate }: Props) {
                   </Field.Root>
                 </VStack>
               </Dialog.Body>
-              <Dialog.Footer gap="2">
+              <Dialog.Footer gap="2" flexShrink={0} flexWrap="wrap">
                 <Button variant="outline" onClick={onClose} disabled={saving}>
                   キャンセル
                 </Button>

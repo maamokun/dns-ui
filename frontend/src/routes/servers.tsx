@@ -100,9 +100,9 @@ function ServersPage() {
   };
 
   return (
-    <VStack align="stretch" gap="7">
-      <Box>
-        <Heading as="h1" size="xl" color="#0F172A">
+    <VStack align="stretch" gap="7" w="full" minW="0">
+      <Box minW="0">
+        <Heading as="h1" size={{ base: 'lg', md: 'xl' }} color="#0F172A">
           PowerDNS サーバ設定
         </Heading>
         <Text fontSize="sm" color="#64748B" mt="0.5">
@@ -115,25 +115,25 @@ function ServersPage() {
       {error && (
         <Alert.Root status="error">
           <Alert.Indicator />
-          <Alert.Title>{error}</Alert.Title>
+          <Alert.Title wordBreak="break-word">{error}</Alert.Title>
         </Alert.Root>
       )}
       {notice && (
         <Alert.Root status="success">
           <Alert.Indicator />
-          <Alert.Title>{notice}</Alert.Title>
+          <Alert.Title wordBreak="break-word">{notice}</Alert.Title>
         </Alert.Root>
       )}
 
       {isAdmin && (
-        <Box>
+        <Box minW="0" w="full">
           <Heading as="h2" size="sm" mb="4" color="#334155">
             PowerDNS サーバを追加
           </Heading>
           <form onSubmit={handleAdd}>
-            <VStack align="stretch" gap="4">
-              <Grid templateColumns={{ base: '1fr', md: '1fr 1.5fr 1.5fr' }} gap="4">
-                <Field.Root required>
+            <VStack align="stretch" gap="4" minW="0">
+              <Grid templateColumns={{ base: 'minmax(0, 1fr)', md: '1fr 1.5fr 1.5fr' }} gap="4" w="full">
+                <Field.Root required minW="0">
                   <Field.Label fontSize="xs">表示名</Field.Label>
                   <Input
                     id="srv-name-input"
@@ -143,7 +143,7 @@ function ServersPage() {
                     onChange={(e) => setName(e.target.value)}
                   />
                 </Field.Root>
-                <Field.Root required>
+                <Field.Root required minW="0">
                   <Field.Label fontSize="xs">PowerDNS HTTP API URL</Field.Label>
                   <Input
                     id="srv-url-input"
@@ -154,7 +154,7 @@ function ServersPage() {
                     onChange={(e) => setApiUrl(e.target.value)}
                   />
                 </Field.Root>
-                <Field.Root required>
+                <Field.Root required minW="0">
                   <Field.Label fontSize="xs">X-API-Key</Field.Label>
                   <Input
                     id="srv-apikey-input"
@@ -168,8 +168,8 @@ function ServersPage() {
                 </Field.Root>
               </Grid>
 
-              <Grid templateColumns={{ base: '1fr', md: '1fr 1.5fr 1fr auto' }} gap="4" alignItems="end">
-                <Field.Root>
+              <Grid templateColumns={{ base: 'minmax(0, 1fr)', md: '1fr 1.5fr 1fr auto' }} gap="4" alignItems="end" w="full">
+                <Field.Root minW="0">
                   <Field.Label fontSize="xs">Server ID</Field.Label>
                   <Input
                     size="sm"
@@ -178,7 +178,7 @@ function ServersPage() {
                     onChange={(e) => setServerId(e.target.value)}
                   />
                 </Field.Root>
-                <Field.Root>
+                <Field.Root minW="0">
                   <Field.Label fontSize="xs">DNS TCP ホスト (AXFR/IXFR用)</Field.Label>
                   <Input
                     id="srv-dnshost-input"
@@ -188,7 +188,7 @@ function ServersPage() {
                     onChange={(e) => setDnsHost(e.target.value)}
                   />
                 </Field.Root>
-                <Field.Root>
+                <Field.Root minW="0">
                   <Field.Label fontSize="xs">DNS TCP ポート</Field.Label>
                   <Input
                     id="srv-dnsport-input"
@@ -230,11 +230,11 @@ function ServersPage() {
 
       <Separator borderColor="#E2E8F0" />
 
-      <Box>
+      <Box minW="0" w="full">
         <Heading as="h2" size="sm" mb="3" color="#334155">
           登録済みサーバ一覧
         </Heading>
-        <Box overflowX="auto">
+        <Box overflowX="auto" w="full" maxW="100%">
           <Table.Root size="sm" minW="640px">
           <Table.Header>
             <Table.Row>

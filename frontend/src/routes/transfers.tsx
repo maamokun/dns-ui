@@ -232,9 +232,9 @@ function TransfersPage() {
   };
 
   return (
-    <VStack align="stretch" gap="8">
-      <Box>
-        <Heading as="h1" size="xl" color="#0F172A">
+    <VStack align="stretch" gap="8" w="full" minW="0">
+      <Box minW="0">
+        <Heading as="h1" size={{ base: 'lg', md: 'xl' }} color="#0F172A">
           AXFR / IXFR ゾーン転送
         </Heading>
         <Text fontSize="sm" color="#64748B" mt="0.5">
@@ -247,13 +247,13 @@ function TransfersPage() {
       {error && (
         <Alert.Root status="error">
           <Alert.Indicator />
-          <Alert.Title>{error}</Alert.Title>
+          <Alert.Title wordBreak="break-word">{error}</Alert.Title>
         </Alert.Root>
       )}
 
       {/* Flat Transfer Runner Form */}
       <form onSubmit={handleRunTransfer}>
-        <VStack align="stretch" gap="5">
+        <VStack align="stretch" gap="5" w="full" minW="0">
           <HStack gap="2" wrap="wrap">
             <Button
               id="mode-axfr-btn"
@@ -278,12 +278,13 @@ function TransfersPage() {
           </HStack>
 
           <Grid
-            templateColumns={{ base: '1fr', sm: 'repeat(2, 1fr)', lg: '2fr 1.2fr 1fr 1fr' }}
+            templateColumns={{ base: 'minmax(0, 1fr)', sm: 'repeat(2, minmax(0, 1fr))', lg: '2fr 1.2fr 1fr 1fr' }}
             gap="4"
             alignItems="end"
+            w="full"
           >
-            <Field.Root required>
-              <Field.Label fontSize="xs" whiteSpace="nowrap">
+            <Field.Root required minW="0">
+              <Field.Label fontSize="xs">
                 対象ゾーン名 (FQDN)
               </Field.Label>
               <Input
@@ -303,8 +304,8 @@ function TransfersPage() {
             </Field.Root>
 
             {mode === 'IXFR' && (
-              <Field.Root>
-                <Field.Label fontSize="xs" whiteSpace="nowrap">
+              <Field.Root minW="0">
+                <Field.Label fontSize="xs">
                   SOA シリアル (IXFR)
                 </Field.Label>
                 <Input
@@ -319,8 +320,8 @@ function TransfersPage() {
               </Field.Root>
             )}
 
-            <Field.Root>
-              <Field.Label fontSize="xs" whiteSpace="nowrap">
+            <Field.Root minW="0">
+              <Field.Label fontSize="xs">
                 DNS ホスト (上書き)
               </Field.Label>
               <Input
@@ -332,8 +333,8 @@ function TransfersPage() {
               />
             </Field.Root>
 
-            <Field.Root>
-              <Field.Label fontSize="xs" whiteSpace="nowrap">
+            <Field.Root minW="0">
+              <Field.Label fontSize="xs">
                 TCP ポート (上書き)
               </Field.Label>
               <Input
@@ -348,12 +349,12 @@ function TransfersPage() {
           </Grid>
 
           {/* Flat TSIG Row */}
-          <VStack align="stretch" gap="3" pt="2">
-            <HStack gap="3" wrap="wrap">
+          <VStack align="stretch" gap="3" pt="2" minW="0">
+            <HStack gap="2.5" wrap="wrap">
               <Text fontSize="xs" fontWeight="600" color="#475569">
                 TSIG 認証 (RFC 2845):
               </Text>
-              <HStack gap="1.5">
+              <HStack gap="1.5" wrap="wrap">
                 {(['none', 'pdns', 'manual'] as const).map((tm) => (
                   <Button
                     key={tm}
@@ -374,7 +375,7 @@ function TransfersPage() {
             </HStack>
 
             {tsigMode === 'pdns' && (
-              <Box maxW="360px">
+              <Box maxW="360px" w="full">
                 <select
                   id="transfer-tsig-select"
                   className="select-native mono"
@@ -393,7 +394,7 @@ function TransfersPage() {
             )}
 
             {tsigMode === 'manual' && (
-              <Grid templateColumns={{ base: '1fr', md: '1fr 1fr 2fr' }} gap="3">
+              <Grid templateColumns={{ base: 'minmax(0, 1fr)', md: '1fr 1fr 2fr' }} gap="3" w="full">
                 <Input
                   size="sm"
                   className="mono"
@@ -425,7 +426,7 @@ function TransfersPage() {
           </VStack>
 
           <Flex justify="space-between" align="center" wrap="wrap" gap="3" pt="1">
-            <Text fontSize="xs" color="#64748B">
+            <Text fontSize="xs" color="#64748B" wordBreak="break-all">
               実行先:{' '}
               <code className="mono">
                 {hostOverride || selectedServer?.dns_host || '未指定'}:
@@ -452,11 +453,11 @@ function TransfersPage() {
       {activeAxfr && (
         <>
           <Separator borderColor="#E2E8F0" />
-          <Box>
+          <Box minW="0" w="full">
             <Flex justify="space-between" align="center" mb="4" wrap="wrap" gap="2">
               <HStack gap="2.5" wrap="wrap">
                 <ArrowLeftRight size={17} color="#0F766E" />
-                <Heading as="h2" size="md" className="mono">
+                <Heading as="h2" size="md" className="mono" wordBreak="break-all">
                   AXFR 結果: {activeAxfr.result.zone}
                 </Heading>
                 <Badge colorPalette="teal" className="mono">
@@ -473,7 +474,7 @@ function TransfersPage() {
                 </Text>
               </HStack>
 
-              <HStack gap="2">
+              <HStack gap="2" wrap="wrap">
                 <Button
                   size="xs"
                   variant="outline"
@@ -492,15 +493,26 @@ function TransfersPage() {
               </HStack>
             </Flex>
 
-            <Tabs.Root defaultValue="table" variant="line">
-              <Tabs.List mb="3" borderBottom="1px solid #E2E8F0">
-                <Tabs.Trigger value="table">レコード一覧</Tabs.Trigger>
-                <Tabs.Trigger value="bind">BIND ゾーンファイル</Tabs.Trigger>
+            <Tabs.Root defaultValue="table" variant="line" w="full" minW="0">
+              <Tabs.List
+                mb="3"
+                borderBottom="1px solid #E2E8F0"
+                overflowX="auto"
+                overflowY="hidden"
+                whiteSpace="nowrap"
+                flexWrap="nowrap"
+              >
+                <Tabs.Trigger value="table" flexShrink={0}>
+                  レコード一覧
+                </Tabs.Trigger>
+                <Tabs.Trigger value="bind" flexShrink={0}>
+                  BIND ゾーンファイル
+                </Tabs.Trigger>
               </Tabs.List>
 
               <Tabs.Content value="table">
-                <Box overflowX="auto" maxH="440px" overflowY="auto">
-                  <Table.Root size="sm">
+                <Box overflowX="auto" maxH="440px" overflowY="auto" w="full" maxW="100%">
+                  <Table.Root size="sm" minW="540px">
                     <Table.Header>
                       <Table.Row>
                         <Table.ColumnHeader>Name</Table.ColumnHeader>
@@ -556,11 +568,11 @@ function TransfersPage() {
       {activeIxfr && (
         <>
           <Separator borderColor="#E2E8F0" />
-          <Box>
+          <Box minW="0" w="full">
             <Flex justify="space-between" align="center" mb="4" wrap="wrap" gap="2">
               <HStack gap="2.5" wrap="wrap">
                 <ArrowLeftRight size={17} color="#0F766E" />
-                <Heading as="h2" size="md" className="mono">
+                <Heading as="h2" size="md" className="mono" wordBreak="break-all">
                   IXFR 結果: {activeIxfr.result.zone}
                 </Heading>
                 <Badge colorPalette="teal" className="mono">
@@ -617,14 +629,14 @@ function TransfersPage() {
                 )}
               </VStack>
             ) : (
-              <VStack align="stretch" gap="4">
+              <VStack align="stretch" gap="4" minW="0">
                 {activeIxfr.result.sequences.map((seq, idx) => (
-                  <Box key={idx}>
+                  <Box key={idx} minW="0" w="full">
                     <Text fontSize="xs" fontWeight="600" className="mono" color="#475569" mb="2">
                       Delta #{idx + 1}: Serial {seq.from_serial} → {seq.to_serial}
                     </Text>
-                    <Box overflowX="auto" borderTop="1px solid #E2E8F0">
-                      <Table.Root size="sm">
+                    <Box overflowX="auto" w="full" maxW="100%" borderTop="1px solid #E2E8F0">
+                      <Table.Root size="sm" minW="540px">
                         <Table.Body>
                           {seq.deleted.map((rec, i) => (
                             <Table.Row key={`del-${i}`} bg="#FEF2F2">
@@ -682,8 +694,8 @@ function TransfersPage() {
       <Separator borderColor="#E2E8F0" />
 
       {/* Persistent Transfer History */}
-      <Box>
-        <HStack justify="space-between" mb="3">
+      <Box minW="0" w="full">
+        <HStack justify="space-between" mb="3" wrap="wrap" gap="2">
           <HStack gap="2">
             <History size={16} color="#0F766E" />
             <Heading as="h2" size="md">
@@ -693,8 +705,8 @@ function TransfersPage() {
           {loadingHistory && <Spinner size="xs" color="#0F766E" />}
         </HStack>
 
-        <Box overflowX="auto">
-          <Table.Root size="sm">
+        <Box overflowX="auto" w="full" maxW="100%">
+          <Table.Root size="sm" minW="680px">
             <Table.Header>
               <Table.Row>
                 <Table.ColumnHeader>日時</Table.ColumnHeader>

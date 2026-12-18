@@ -58,8 +58,8 @@ export function ReauthModal({ open, mfaEnabled, onComplete }: Props) {
     >
       <Portal>
         <Dialog.Backdrop bg="blackAlpha.500" backdropFilter="blur(2px)" />
-        <Dialog.Positioner>
-          <Dialog.Content bg="white" borderRadius="xl" boxShadow="xl" maxW="440px" p="1">
+        <Dialog.Positioner p="3">
+          <Dialog.Content bg="white" borderRadius="xl" boxShadow="xl" maxW="440px" w="full" p="1">
             <form onSubmit={handleSubmit}>
               <Dialog.Header pb="2">
                 <Dialog.Title display="flex" alignItems="center" gap="2" fontSize="lg">

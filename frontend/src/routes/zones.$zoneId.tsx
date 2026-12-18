@@ -329,12 +329,13 @@ function ZoneDetailPage() {
   );
 
   return (
-    <VStack align="stretch" gap="6">
+    <VStack align="stretch" gap="6" w="full" minW="0">
       <Flex
         justify="space-between"
         align={{ base: 'stretch', md: 'flex-end' }}
         direction={{ base: 'column', md: 'row' }}
         gap="3"
+        minW="0"
       >
         <Box minW="0">
           <HStack gap="2" mb="1.5">
@@ -367,9 +368,9 @@ function ZoneDetailPage() {
             )}
           </HStack>
           {zone && (
-            <Text fontSize="xs" color="#64748B" className="mono" mt="1">
-              Serial: {zone.serial} &nbsp;/&nbsp; Notified: {zone.notified_serial} &nbsp;/&nbsp;
-              SOA-EDIT-API: {zone.soa_edit_api || 'DEFAULT'}
+            <Text fontSize="xs" color="#64748B" className="mono" mt="1" wordBreak="break-word">
+              Serial: {zone.serial} / Notified: {zone.notified_serial} / SOA-EDIT-API:{' '}
+              {zone.soa_edit_api || 'DEFAULT'}
             </Text>
           )}
         </Box>
@@ -414,24 +415,26 @@ function ZoneDetailPage() {
       {error && (
         <Alert.Root status="error">
           <Alert.Indicator />
-          <Alert.Title>{error}</Alert.Title>
+          <Alert.Title wordBreak="break-word">{error}</Alert.Title>
         </Alert.Root>
       )}
       {notice && (
         <Alert.Root status="success">
           <Alert.Indicator />
-          <Alert.Title>{notice}</Alert.Title>
+          <Alert.Title wordBreak="break-word">{notice}</Alert.Title>
         </Alert.Root>
       )}
 
       {/* Responsive horizontally-scrollable underline tabs */}
-      <Tabs.Root defaultValue="records" variant="line">
+      <Tabs.Root defaultValue="records" variant="line" w="full" minW="0">
         <Tabs.List
           borderBottom="1px solid #E2E8F0"
           overflowX="auto"
           overflowY="hidden"
           whiteSpace="nowrap"
           flexWrap="nowrap"
+          w="full"
+          maxW="100%"
         >
           <Tabs.Trigger value="records" flexShrink={0}>
             レコード ({zone?.rrsets.length || 0})
@@ -447,7 +450,7 @@ function ZoneDetailPage() {
           </Tabs.Trigger>
         </Tabs.List>
 
-        <Box pt="5">
+        <Box pt="5" w="full" minW="0">
           {/* Tab 1: RRsets */}
           <Tabs.Content value="records">
             {isSecondary && (
@@ -525,7 +528,7 @@ function ZoneDetailPage() {
               )}
             </Flex>
 
-            <Box overflowX="auto">
+            <Box overflowX="auto" w="full" maxW="100%">
               <Table.Root size="sm" minW="620px">
                 <Table.Header>
                   <Table.Row>
@@ -1076,11 +1079,11 @@ function ZoneDetailPage() {
                     設定されているドメインメタデータはありません。
                   </Text>
                 ) : (
-                  <Box overflowX="auto">
+                  <Box overflowX="auto" w="full" maxW="100%">
                     <Table.Root size="sm" minW="460px">
                       <Table.Header>
                         <Table.Row>
-                          <Table.ColumnHeader w="240px">メタデータ種別 (Kind)</Table.ColumnHeader>
+                          <Table.ColumnHeader w="200px">メタデータ種別 (Kind)</Table.ColumnHeader>
                           <Table.ColumnHeader>値</Table.ColumnHeader>
                         </Table.Row>
                       </Table.Header>
@@ -1128,7 +1131,7 @@ function ZoneDetailPage() {
                 DNSSEC Cryptokey は設定されていません。
               </Text>
             ) : (
-              <Box overflowX="auto">
+              <Box overflowX="auto" w="full" maxW="100%">
                 <Table.Root size="sm" minW="600px">
                   <Table.Header>
                     <Table.Row>

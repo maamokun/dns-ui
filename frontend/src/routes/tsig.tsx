@@ -192,17 +192,17 @@ function TsigPage() {
   };
 
   return (
-    <VStack align="stretch" gap="7">
-      <Flex justify="space-between" align="flex-end" wrap="wrap" gap="3">
-        <Box>
-          <Heading as="h1" size="xl" color="#0F172A">
+    <VStack align="stretch" gap="7" w="full" minW="0">
+      <Flex justify="space-between" align={{ base: 'stretch', sm: 'flex-end' }} direction={{ base: 'column', sm: 'row' }} gap="3" minW="0">
+        <Box minW="0">
+          <Heading as="h1" size={{ base: 'lg', md: 'xl' }} color="#0F172A">
             TSIG 鍵管理
           </Heading>
           <Text fontSize="sm" color="#64748B" mt="0.5">
             AXFR / IXFR および DNS NOTIFY 認証用の PowerDNS TSIG 共有鍵を管理します
           </Text>
         </Box>
-        <Button variant="ghost" size="sm" onClick={loadKeys} loading={loading}>
+        <Button variant="ghost" size="sm" onClick={loadKeys} loading={loading} alignSelf={{ base: 'flex-start', sm: 'auto' }}>
           <RefreshCw size={14} /> 更新
         </Button>
       </Flex>
@@ -212,13 +212,13 @@ function TsigPage() {
       {error && (
         <Alert.Root status="error">
           <Alert.Indicator />
-          <Alert.Title>{error}</Alert.Title>
+          <Alert.Title wordBreak="break-word">{error}</Alert.Title>
         </Alert.Root>
       )}
       {notice && !createdKey && (
         <Alert.Root status="success">
           <Alert.Indicator />
-          <Alert.Title>{notice}</Alert.Title>
+          <Alert.Title wordBreak="break-word">{notice}</Alert.Title>
         </Alert.Root>
       )}
 
@@ -231,9 +231,11 @@ function TsigPage() {
           border="1px solid #99F6E4"
           borderLeft="4px solid #0F766E"
           borderRadius="6px"
+          w="full"
+          minW="0"
         >
           <Flex justify="space-between" align="flex-start" gap="3" mb="2.5">
-            <Box>
+            <Box minW="0">
               <HStack gap="2" wrap="wrap">
                 <KeyRound size={15} color="#0F766E" />
                 <Text fontSize="sm" fontWeight="700" color="#0F172A">
@@ -255,6 +257,7 @@ function TsigPage() {
               size="xs"
               variant="ghost"
               color="#64748B"
+              flexShrink={0}
               onClick={() => setCreatedKey(null)}
               aria-label="閉じる"
             >
@@ -263,7 +266,7 @@ function TsigPage() {
           </Flex>
 
           {createdKey.key ? (
-            <VStack align="stretch" gap="2.5">
+            <VStack align="stretch" gap="2.5" minW="0">
               <Box
                 id="created-tsig-secret-value"
                 px="3"
@@ -333,17 +336,18 @@ function TsigPage() {
       )}
 
       {canWrite && selectedServerId && (
-        <Box>
+        <Box minW="0" w="full">
           <Heading as="h2" size="sm" mb="3" color="#334155">
             新規 TSIG 鍵作成
           </Heading>
           <form onSubmit={handleCreate}>
             <Grid
-              templateColumns={{ base: '1fr', md: '1.3fr 1fr 2.2fr auto' }}
+              templateColumns={{ base: 'minmax(0, 1fr)', md: '1.3fr 1fr 2.2fr auto' }}
               gap="3"
               alignItems="end"
+              w="full"
             >
-              <Field.Root required>
+              <Field.Root required minW="0">
                 <Field.Label fontSize="xs">鍵名 (FQDN)</Field.Label>
                 <Input
                   id="tsig-name-input"
@@ -354,7 +358,7 @@ function TsigPage() {
                   onChange={(e) => setName(e.target.value)}
                 />
               </Field.Root>
-              <Field.Root>
+              <Field.Root minW="0">
                 <Field.Label fontSize="xs">アルゴリズム</Field.Label>
                 <select
                   id="tsig-algorithm-select"
@@ -369,10 +373,10 @@ function TsigPage() {
                   <option value="hmac-sha1">hmac-sha1</option>
                 </select>
               </Field.Root>
-              <Field.Root>
-                <Flex justify="space-between" align="center" w="full" mb="1">
+              <Field.Root minW="0">
+                <Flex justify="space-between" align="center" w="full" mb="1" wrap="wrap" gap="1">
                   <Field.Label fontSize="xs" mb="0">
-                    Base64 シークレット (空欄でサーバ側自動生成)
+                    Base64 シークレット (空欄で自動生成)
                   </Field.Label>
                   <Button
                     id="tsig-generate-secret-btn"
@@ -412,7 +416,7 @@ function TsigPage() {
 
       <Separator borderColor="#E2E8F0" />
 
-      <Box overflowX="auto">
+      <Box overflowX="auto" w="full" maxW="100%">
         {loading ? (
           <Spinner size="sm" color="#0F766E" />
         ) : (

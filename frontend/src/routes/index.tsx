@@ -133,19 +133,19 @@ function ServerOverview() {
   }
 
   return (
-    <VStack align="stretch" gap="8">
+    <VStack align="stretch" gap="8" w="full" minW="0">
       {/* Page Header */}
-      <Flex justify="space-between" align="flex-end" wrap="wrap" gap="3">
-        <Box>
-          <Heading as="h1" size="xl" color="#0F172A">
+      <Flex justify="space-between" align={{ base: 'stretch', md: 'flex-end' }} direction={{ base: 'column', md: 'row' }} gap="3" minW="0">
+        <Box minW="0">
+          <Heading as="h1" size={{ base: 'lg', md: 'xl' }} color="#0F172A" wordBreak="break-word">
             {selectedServer.name}
           </Heading>
-          <Text fontSize="xs" color="#64748B" className="mono" mt="1">
-            API: {selectedServer.api_url} &nbsp;/&nbsp; DNS TCP: {selectedServer.dns_host}:
+          <Text fontSize="xs" color="#64748B" className="mono" mt="1" wordBreak="break-all">
+            API: {selectedServer.api_url} / DNS TCP: {selectedServer.dns_host}:
             {selectedServer.dns_port}
           </Text>
         </Box>
-        <HStack gap="2">
+        <HStack gap="2" wrap="wrap">
           <Link to="/zones">
             <Button variant="outline" size="sm">
               <Globe size={14} /> ゾーン一覧
@@ -165,23 +165,25 @@ function ServerOverview() {
       {error && (
         <Alert.Root status="error">
           <Alert.Indicator />
-          <Alert.Title>{error}</Alert.Title>
+          <Alert.Title wordBreak="break-word">{error}</Alert.Title>
         </Alert.Root>
       )}
 
       {/* Flat Key-Value Metrics Strip (responsive) */}
       <Grid
-        templateColumns={{ base: 'repeat(2, 1fr)', lg: 'repeat(4, 1fr)' }}
+        templateColumns={{ base: 'repeat(2, minmax(0, 1fr))', lg: 'repeat(4, minmax(0, 1fr))' }}
         gap={{ base: '4', md: '6' }}
         py="4"
         borderTop="1px solid #E2E8F0"
         borderBottom="1px solid #E2E8F0"
+        w="full"
+        minW="0"
       >
-        <Box>
+        <Box minW="0">
           <Text fontSize="11px" fontWeight="600" color="#64748B" textTransform="uppercase">
             PowerDNS バージョン
           </Text>
-          <Text fontSize={{ base: 'md', md: 'lg' }} fontWeight="700" mt="1" className="mono" color="#0F172A">
+          <Text fontSize={{ base: 'md', md: 'lg' }} fontWeight="700" mt="1" className="mono" color="#0F172A" wordBreak="break-word">
             {info?.version || (loading ? '...' : 'N/A')}
           </Text>
           <Text fontSize="xs" color="#0F766E">
@@ -189,7 +191,7 @@ function ServerOverview() {
           </Text>
         </Box>
 
-        <Box borderLeft={{ lg: '1px solid #E2E8F0' }} pl={{ lg: '6' }}>
+        <Box minW="0" borderLeft={{ lg: '1px solid #E2E8F0' }} pl={{ lg: '6' }}>
           <Text fontSize="11px" fontWeight="600" color="#64748B" textTransform="uppercase">
             管理ゾーン数
           </Text>
@@ -201,23 +203,23 @@ function ServerOverview() {
           </Text>
         </Box>
 
-        <Box borderLeft={{ lg: '1px solid #E2E8F0' }} pl={{ lg: '6' }}>
+        <Box minW="0" borderLeft={{ lg: '1px solid #E2E8F0' }} pl={{ lg: '6' }}>
           <Text fontSize="11px" fontWeight="600" color="#64748B" textTransform="uppercase">
             UDP / TCP クエリ数
           </Text>
-          <Text fontSize={{ base: 'xl', md: '2xl' }} fontWeight="700" mt="0.5" className="mono" color="#0F172A">
+          <Text fontSize={{ base: 'xl', md: '2xl' }} fontWeight="700" mt="0.5" className="mono" color="#0F172A" wordBreak="break-word">
             {statValue('udp-queries')}
           </Text>
-          <Text fontSize="xs" color="#64748B" className="mono">
+          <Text fontSize="xs" color="#64748B" className="mono" wordBreak="break-word">
             TCP: {statValue('tcp-queries')}
           </Text>
         </Box>
 
-        <Box borderLeft={{ lg: '1px solid #E2E8F0' }} pl={{ lg: '6' }}>
+        <Box minW="0" borderLeft={{ lg: '1px solid #E2E8F0' }} pl={{ lg: '6' }}>
           <Text fontSize="11px" fontWeight="600" color="#64748B" textTransform="uppercase">
             Packet Cache Hit / Miss
           </Text>
-          <Text fontSize={{ base: 'md', md: 'lg' }} fontWeight="700" mt="1" className="mono" color="#0F172A">
+          <Text fontSize={{ base: 'md', md: 'lg' }} fontWeight="700" mt="1" className="mono" color="#0F172A" wordBreak="break-word">
             {statValue('packetcache-hit')} / {statValue('packetcache-miss')}
           </Text>
           <Text fontSize="xs" color="#64748B" className="mono">
@@ -227,7 +229,7 @@ function ServerOverview() {
       </Grid>
 
       {/* Flat Search & Cache Flush */}
-      <Grid templateColumns={{ base: '1fr', lg: '2fr 1fr' }} gap="8">
+      <Grid templateColumns={{ base: 'minmax(0, 1fr)', lg: '2fr 1fr' }} gap="8" w="full" minW="0">
         <Box minW="0">
           <Heading as="h2" size="md" mb="3">
             全ゾーン・レコード横断検索
@@ -237,6 +239,7 @@ function ServerOverview() {
               <Input
                 id="global-dns-search"
                 size="sm"
+                minW="0"
                 className="mono"
                 placeholder="例: api.example.com や 192.0.2.101"
                 value={searchQuery}
@@ -257,7 +260,7 @@ function ServerOverview() {
           </form>
 
           {searchResults !== null && (
-            <Box mt="4" overflowX="auto">
+            <Box mt="4" overflowX="auto" w="full" maxW="100%">
               {searchResults.length === 0 ? (
                 <Text fontSize="sm" color="#64748B">
                   一致するゾーンまたはレコードは見つかりませんでした。
@@ -309,6 +312,7 @@ function ServerOverview() {
         </Box>
 
         <Box
+          minW="0"
           borderTop={{ base: '1px solid #E2E8F0', lg: 'none' }}
           pt={{ base: '6', lg: '0' }}
           borderLeft={{ lg: '1px solid #E2E8F0' }}
@@ -326,6 +330,7 @@ function ServerOverview() {
               <Input
                 className="mono"
                 size="sm"
+                minW="0"
                 placeholder="例: example.com."
                 value={flushDomain}
                 onChange={(e) => setFlushDomain(e.target.value)}
@@ -347,8 +352,8 @@ function ServerOverview() {
       <Separator borderColor="#E2E8F0" />
 
       {/* Flat Zones Summary Table */}
-      <Box>
-        <Flex justify="space-between" align="center" mb="3">
+      <Box minW="0" w="full">
+        <Flex justify="space-between" align="center" mb="3" wrap="wrap" gap="2">
           <Heading as="h2" size="md">
             ゾーン一覧
           </Heading>
@@ -359,7 +364,7 @@ function ServerOverview() {
         {loading ? (
           <Spinner size="sm" color="#0F766E" />
         ) : (
-          <Box overflowX="auto">
+          <Box overflowX="auto" w="full" maxW="100%">
             <Table.Root size="sm" minW="540px">
             <Table.Header>
               <Table.Row>
