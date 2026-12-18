@@ -9,7 +9,9 @@ use axum::{
 use http_body_util::BodyExt;
 use pdns_web_backend::{
     auth::{middleware::IpRateLimiter, totp},
-    build_router, config::AppConfig, db, AppState,
+    build_router,
+    config::AppConfig,
+    db, AppState,
 };
 use serde_json::{json, Value};
 use std::{net::SocketAddr, sync::Arc};
@@ -83,8 +85,7 @@ async fn test_client_ip_ignores_forwarded_for_from_untrusted_peer() {
 // A4: behind a trusted proxy, the client is the rightmost hop that is not a trusted proxy.
 #[tokio::test]
 async fn test_client_ip_from_trusted_proxy_uses_rightmost_untrusted_hop() {
-    let (app, state) =
-        setup_app(|c| c.trusted_proxies = vec!["10.0.0.0/8".parse().unwrap()]).await;
+    let (app, state) = setup_app(|c| c.trusted_proxies = vec!["10.0.0.0/8".parse().unwrap()]).await;
     let resp = send(
         &app,
         login_from("10.0.0.5:40000", "6.6.6.6, 198.51.100.7, 10.0.0.9"),
@@ -155,8 +156,7 @@ fn sid_cookie(resp: &axum::response::Response) -> Option<String> {
         .get_all(header::SET_COOKIE)
         .iter()
         .filter_map(|v| v.to_str().ok()?.split(';').next())
-        .filter(|pair| pair.starts_with("sid=") && pair.len() > 4)
-        .last()
+        .rfind(|pair| pair.starts_with("sid=") && pair.len() > 4)
         .map(str::to_string)
 }
 
@@ -173,7 +173,10 @@ async fn create_admin(app: &Router) -> Session {
     let resp = send(app, setup_request("admin")).await;
     assert_eq!(resp.status(), StatusCode::OK);
     let cookie = sid_cookie(&resp).unwrap();
-    let csrf = read_json(resp).await["csrf_token"].as_str().unwrap().to_string();
+    let csrf = read_json(resp).await["csrf_token"]
+        .as_str()
+        .unwrap()
+        .to_string();
     Session { cookie, csrf }
 }
 
@@ -183,19 +186,33 @@ fn totp_now(secret: &str, offset_steps: i64) -> String {
 
 /// Enrolls and confirms MFA with the current code; returns the secret and the rotated session.
 async fn enable_mfa(app: &Router, session: &Session) -> (String, Session) {
-    let resp = send(app, authed("POST", "/api/auth/mfa/enroll", session).body(Body::empty()).unwrap()).await;
+    let resp = send(
+        app,
+        authed("POST", "/api/auth/mfa/enroll", session)
+            .body(Body::empty())
+            .unwrap(),
+    )
+    .await;
     assert_eq!(resp.status(), StatusCode::OK);
-    let secret = read_json(resp).await["secret"].as_str().unwrap().to_string();
+    let secret = read_json(resp).await["secret"]
+        .as_str()
+        .unwrap()
+        .to_string();
     let resp = send(
         app,
         authed("POST", "/api/auth/mfa/confirm", session)
-            .body(Body::from(json!({ "code": totp_now(&secret, 0) }).to_string()))
+            .body(Body::from(
+                json!({ "code": totp_now(&secret, 0) }).to_string(),
+            ))
             .unwrap(),
     )
     .await;
     assert_eq!(resp.status(), StatusCode::OK);
     let cookie = sid_cookie(&resp).unwrap();
-    let csrf = read_json(resp).await["csrf_token"].as_str().unwrap().to_string();
+    let csrf = read_json(resp).await["csrf_token"]
+        .as_str()
+        .unwrap()
+        .to_string();
     (secret, Session { cookie, csrf })
 }
 
@@ -203,7 +220,9 @@ async fn mfa_challenge(app: &Router) -> String {
     let resp = send(
         app,
         post_json("/api/auth/login")
-            .body(Body::from(json!({ "username": "admin", "password": PASSWORD }).to_string()))
+            .body(Body::from(
+                json!({ "username": "admin", "password": PASSWORD }).to_string(),
+            ))
             .unwrap(),
     )
     .await;
@@ -217,7 +236,9 @@ async fn mfa_verify(app: &Router, challenge: &str, code: &str) -> axum::response
     send(
         app,
         post_json("/api/auth/mfa/verify")
-            .body(Body::from(json!({ "challenge_token": challenge, "code": code }).to_string()))
+            .body(Body::from(
+                json!({ "challenge_token": challenge, "code": code }).to_string(),
+            ))
             .unwrap(),
     )
     .await
@@ -240,7 +261,10 @@ async fn test_totp_code_cannot_be_replayed() {
     let resp = mfa_verify(&app, &challenge, &next_code).await;
     assert_eq!(resp.status(), StatusCode::OK);
     let cookie = sid_cookie(&resp).unwrap();
-    let csrf = read_json(resp).await["csrf_token"].as_str().unwrap().to_string();
+    let csrf = read_json(resp).await["csrf_token"]
+        .as_str()
+        .unwrap()
+        .to_string();
     let session = Session { cookie, csrf };
 
     // ...and not again for step-up re-authentication.
@@ -263,7 +287,13 @@ async fn test_mfa_enroll_does_not_disable_live_mfa() {
     let admin = create_admin(&app).await;
     let (secret, session) = enable_mfa(&app, &admin).await;
 
-    let resp = send(&app, authed("POST", "/api/auth/mfa/enroll", &session).body(Body::empty()).unwrap()).await;
+    let resp = send(
+        &app,
+        authed("POST", "/api/auth/mfa/enroll", &session)
+            .body(Body::empty())
+            .unwrap(),
+    )
+    .await;
     assert_eq!(resp.status(), StatusCode::OK);
 
     let challenge = mfa_challenge(&app).await;
@@ -308,7 +338,9 @@ async fn test_mfa_login_wrong_codes_burn_challenge_and_lock_account() {
     let resp = send(
         &app,
         post_json("/api/auth/login")
-            .body(Body::from(json!({ "username": "admin", "password": PASSWORD }).to_string()))
+            .body(Body::from(
+                json!({ "username": "admin", "password": PASSWORD }).to_string(),
+            ))
             .unwrap(),
     )
     .await;
@@ -316,9 +348,14 @@ async fn test_mfa_login_wrong_codes_burn_challenge_and_lock_account() {
 }
 
 async fn me_status(app: &Router, session: &Session) -> StatusCode {
-    send(app, authed("GET", "/api/auth/me", session).body(Body::empty()).unwrap())
-        .await
-        .status()
+    send(
+        app,
+        authed("GET", "/api/auth/me", session)
+            .body(Body::empty())
+            .unwrap(),
+    )
+    .await
+    .status()
 }
 
 // A7: password guessing through step-up reauth locks the account and kills the session.
@@ -328,7 +365,9 @@ async fn test_reauth_wrong_passwords_lock_account_and_revoke_session() {
     let admin = create_admin(&app).await;
     let wrong = || {
         authed("POST", "/api/auth/reauth", &admin)
-            .body(Body::from(json!({ "current_password": "not the password 123" }).to_string()))
+            .body(Body::from(
+                json!({ "current_password": "not the password 123" }).to_string(),
+            ))
             .unwrap()
     };
     for _ in 0..4 {
@@ -365,7 +404,9 @@ async fn test_change_password_wrong_passwords_lock_account_and_revoke_session() 
     let resp = send(
         &app,
         post_json("/api/auth/login")
-            .body(Body::from(json!({ "username": "admin", "password": PASSWORD }).to_string()))
+            .body(Body::from(
+                json!({ "username": "admin", "password": PASSWORD }).to_string(),
+            ))
             .unwrap(),
     )
     .await;
@@ -379,7 +420,13 @@ async fn test_periodic_renewal_keeps_csrf_and_honours_previous_cookie() {
     let (app, state) = setup_app(|c| c.session_renewal_interval_secs = 0).await;
     let admin = create_admin(&app).await;
 
-    let resp = send(&app, authed("GET", "/api/auth/me", &admin).body(Body::empty()).unwrap()).await;
+    let resp = send(
+        &app,
+        authed("GET", "/api/auth/me", &admin)
+            .body(Body::empty())
+            .unwrap(),
+    )
+    .await;
     assert_eq!(resp.status(), StatusCode::OK);
     let renewed = Session {
         cookie: sid_cookie(&resp).expect("renewal sets a new cookie"),
@@ -388,14 +435,22 @@ async fn test_periodic_renewal_keeps_csrf_and_honours_previous_cookie() {
     assert_ne!(renewed.cookie, admin.cookie);
 
     // A parallel request sent with the old cookie before the renewal response arrived.
-    let resp = send(&app, authed("GET", "/api/auth/me", &admin).body(Body::empty()).unwrap()).await;
+    let resp = send(
+        &app,
+        authed("GET", "/api/auth/me", &admin)
+            .body(Body::empty())
+            .unwrap(),
+    )
+    .await;
     assert_eq!(resp.status(), StatusCode::OK);
     assert!(sid_cookie(&resp).is_none());
 
     // A mutating request with the new cookie and the CSRF token from login.
     let resp = send(
         &app,
-        authed("POST", "/api/auth/sessions/revoke-others", &renewed).body(Body::empty()).unwrap(),
+        authed("POST", "/api/auth/sessions/revoke-others", &renewed)
+            .body(Body::empty())
+            .unwrap(),
     )
     .await;
     assert_eq!(resp.status(), StatusCode::OK);
@@ -418,7 +473,9 @@ async fn test_handler_rotation_cookie_wins_over_periodic_renewal() {
     let resp = send(
         &app,
         authed("POST", "/api/auth/reauth", &admin)
-            .body(Body::from(json!({ "current_password": PASSWORD }).to_string()))
+            .body(Body::from(
+                json!({ "current_password": PASSWORD }).to_string(),
+            ))
             .unwrap(),
     )
     .await;
@@ -431,6 +488,12 @@ async fn test_handler_rotation_cookie_wins_over_periodic_renewal() {
         .count();
     assert_eq!(sid_cookies, 1);
     let cookie = sid_cookie(&resp).unwrap();
-    let csrf = read_json(resp).await["csrf_token"].as_str().unwrap().to_string();
-    assert_eq!(me_status(&app, &Session { cookie, csrf }).await, StatusCode::OK);
+    let csrf = read_json(resp).await["csrf_token"]
+        .as_str()
+        .unwrap()
+        .to_string();
+    assert_eq!(
+        me_status(&app, &Session { cookie, csrf }).await,
+        StatusCode::OK
+    );
 }
