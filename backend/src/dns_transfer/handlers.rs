@@ -119,12 +119,35 @@ async fn resolve_target_and_tsig(
 
     let tsig_cfg = if let Some(input) = tsig_input {
         if let Some(key_id) = input.pdns_key_id.as_deref().filter(|s| !s.trim().is_empty()) {
+            // Same rank as reading the key directly (pdns::handlers::get_tsigkey).
+            auth.require_role_at_least("operator")?;
             let client = pdns_client.as_ref().ok_or_else(|| {
                 AppError::BadRequest(
                     "Select a PowerDNS server to use one of its TSIG keys.".to_string(),
                 )
             })?;
+            if custom_target {
+                return Err(AppError::BadRequest(
+                    "Stored TSIG keys can only be used with the selected server's own DNS host and port."
+                        .to_string(),
+                ));
+            }
             let key = client.get_tsigkey(key_id).await?;
+            audit::record_event(
+                &state.pool,
+                Some(&auth.user.id),
+                Some(&auth.user.username),
+                "tsigkey_used",
+                "success",
+                &auth.ip_address,
+                &auth.user_agent,
+                Some(&key.name),
+                Some(serde_json::json!({
+                    "algorithm": key.algorithm,
+                    "target": format!("{}:{}", final_host, final_port)
+                })),
+            )
+            .await;
             let secret = key.key.ok_or_else(|| {
                 AppError::BadRequest(
                     "Selected PowerDNS TSIG key did not include a secret.".to_string(),

@@ -26,6 +26,7 @@ const SERVER_ID: &str = "srv-1";
 
 struct Harness {
     app: Router,
+    state: AppState,
     dns_port: u16,
 }
 
@@ -83,7 +84,8 @@ async fn setup() -> Harness {
     }
 
     Harness {
-        app: build_router(state),
+        app: build_router(state.clone()),
+        state,
         dns_port,
     }
 }
@@ -319,4 +321,54 @@ async fn operator_can_transfer_from_custom_target() {
     )
     .await;
     assert_eq!(status, StatusCode::OK, "{body}");
+}
+
+#[tokio::test]
+async fn viewer_cannot_use_stored_tsig_key() {
+    let h = setup().await;
+    let viewer = login(&h.app, "viewer").await;
+    let (status, _) = post_axfr(
+        &h.app,
+        &viewer,
+        json!({ "server_id": SERVER_ID, "zone": "test.example.", "tsig": { "pdns_key_id": "stored-key." } }),
+    )
+    .await;
+    assert_eq!(status, StatusCode::FORBIDDEN);
+}
+
+#[tokio::test]
+async fn stored_tsig_key_only_signs_toward_configured_server() {
+    let h = setup().await;
+    let operator = login(&h.app, "operator").await;
+    for target in [json!({ "host": "127.0.0.2" }), json!({ "port": 1 })] {
+        let mut body = json!({ "server_id": SERVER_ID, "zone": "test.example.", "tsig": { "pdns_key_id": "stored-key." } });
+        body.as_object_mut()
+            .unwrap()
+            .extend(target.as_object().unwrap().clone());
+        let (status, _) = post_axfr(&h.app, &operator, body).await;
+        assert_eq!(status, StatusCode::BAD_REQUEST);
+    }
+}
+
+#[tokio::test]
+async fn stored_tsig_key_use_is_audited() {
+    let h = setup().await;
+    let operator = login(&h.app, "operator").await;
+    // The responder does not sign, so the transfer itself fails; the key was still fetched.
+    let (status, _) = post_axfr(
+        &h.app,
+        &operator,
+        json!({ "server_id": SERVER_ID, "zone": "test.example.", "tsig": { "pdns_key_id": "stored-key." } }),
+    )
+    .await;
+    assert_ne!(status, StatusCode::FORBIDDEN);
+
+    let (username, resource): (Option<String>, Option<String>) = sqlx::query_as(
+        "SELECT username, resource FROM audit_logs WHERE event_type = 'tsigkey_used'",
+    )
+    .fetch_one(&h.state.pool)
+    .await
+    .unwrap();
+    assert_eq!(username.as_deref(), Some("operator"));
+    assert_eq!(resource.as_deref(), Some("stored-key."));
 }
