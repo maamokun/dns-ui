@@ -34,20 +34,29 @@ const MFA_CHALLENGE_MAX_ATTEMPTS: i64 = 5;
 /// Login accepts a username (max 64) or an email; 254 is the longest valid email address.
 const MAX_LOGIN_IDENTIFIER_LEN: usize = 254;
 
+/// Serializes the read-then-write in `record_auth_failure`; without it parallel failures
+/// overwrite each other's count and the lockout threshold is never reached.
+static AUTH_FAILURE_LOCK: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
+
 /// Counts one wrong password or TOTP code toward the account-bound lockout.
 /// Returns the attempts in the current window and, when this failure locked the account,
-/// the lock expiry.
+/// the lock expiry. Refuses when the account is already locked, so requests that were in
+/// flight when the lock landed are not counted or evaluated further.
 async fn record_auth_failure(
     state: &AppState,
     user_id: &str,
     now: DateTime<Utc>,
 ) -> AppResult<(i64, Option<String>)> {
+    let _guard = AUTH_FAILURE_LOCK.lock().await;
     let user = sqlx::query!(
-        "SELECT failed_login_attempts, first_failed_at, lockout_count FROM users WHERE id = ?1",
+        "SELECT failed_login_attempts, first_failed_at, lockout_count, locked_until FROM users WHERE id = ?1",
         user_id
     )
     .fetch_one(&state.pool)
     .await?;
+    if is_locked(user.locked_until.as_deref(), now) {
+        return Err(AppError::InvalidCredentials);
+    }
 
     let within_window = user
         .first_failed_at
@@ -667,6 +676,10 @@ pub async fn verify_mfa_login(
         .ok_or(AppError::InvalidCredentials)?;
     let secret = crypto::decrypt_secret(&state.config.encryption_key, secret_enc)?;
 
+    // Count the guess against the account before checking it (success resets the counter
+    // below), so parallel guesses across challenges stop at the lockout threshold.
+    let (failures, locked_until) = record_auth_failure(&state, &challenge.user_id, now).await?;
+
     if !verify_totp_once(&state, &challenge.user_id, &secret, &req.code).await? {
         if attempts >= MFA_CHALLENGE_MAX_ATTEMPTS {
             sqlx::query!(
@@ -676,7 +689,6 @@ pub async fn verify_mfa_login(
             .execute(&state.pool)
             .await?;
         }
-        let (failures, locked_until) = record_auth_failure(&state, &challenge.user_id, now).await?;
         audit::record_event(
             &state.pool,
             Some(&challenge.user_id),

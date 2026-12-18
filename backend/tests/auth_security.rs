@@ -347,6 +347,51 @@ async fn test_mfa_login_wrong_codes_burn_challenge_and_lock_account() {
     assert_eq!(resp.status(), StatusCode::UNAUTHORIZED);
 }
 
+// A3: guesses sent in parallel across many challenges and source addresses still stop at the
+// account lockout threshold.
+#[tokio::test(flavor = "multi_thread", worker_threads = 8)]
+async fn test_parallel_mfa_guesses_cannot_outrun_the_account_lockout() {
+    let (app, state) = setup_app(|_| {}).await;
+    let admin = create_admin(&app).await;
+    let (secret, _) = enable_mfa(&app, &admin).await;
+    let wrong = wrong_code(&secret);
+
+    let mut challenges = Vec::new();
+    for _ in 0..8 {
+        challenges.push(mfa_challenge(&app).await);
+    }
+    let mut guesses = Vec::new();
+    for (c, challenge) in challenges.iter().enumerate() {
+        for n in 0..5 {
+            let peer: SocketAddr = format!("198.51.100.{}:4000", c * 5 + n + 1).parse().unwrap();
+            let req = post_json("/api/auth/mfa/verify")
+                .extension(ConnectInfo(peer))
+                .body(Body::from(
+                    json!({ "challenge_token": challenge, "code": wrong }).to_string(),
+                ))
+                .unwrap();
+            let app = app.clone();
+            guesses.push(tokio::spawn(async move { app.oneshot(req).await.unwrap().status() }));
+        }
+    }
+    for guess in guesses {
+        assert_eq!(guess.await.unwrap(), StatusCode::UNAUTHORIZED);
+    }
+
+    let locked: Option<String> = sqlx::query_scalar("SELECT locked_until FROM users")
+        .fetch_one(&state.pool)
+        .await
+        .unwrap();
+    assert!(locked.is_some(), "account was not locked");
+    let evaluated: i64 = sqlx::query_scalar(
+        "SELECT COUNT(*) FROM audit_logs WHERE event_type IN ('mfa_verify_failed', 'account_locked')",
+    )
+    .fetch_one(&state.pool)
+    .await
+    .unwrap();
+    assert_eq!(evaluated, 5, "codes evaluated before the lock held");
+}
+
 async fn me_status(app: &Router, session: &Session) -> StatusCode {
     send(
         app,
