@@ -78,7 +78,7 @@ function ZoneDetailPage() {
   // PowerDNS v5.1.x Transfer Policy states
   // Primary/Master outbound settings
   const [allowAxfrFrom, setAllowAxfrFrom] = useState('');
-  const [masterTsigKeys, setMasterTsigKeys] = useState('');
+  const [masterTsigKeys, setMasterTsigKeys] = useState<string[]>([]);
   const [alsoNotify, setAlsoNotify] = useState('');
   // Secondary/Slave incoming settings
   const [ixfrEnabled, setIxfrEnabled] = useState(false);
@@ -128,7 +128,7 @@ function ZoneDetailPage() {
         z.master_tsig_key_ids && z.master_tsig_key_ids.length > 0
           ? z.master_tsig_key_ids
           : getMeta('TSIG-ALLOW-AXFR');
-      setMasterTsigKeys(tsigAllow.join('\n'));
+      setMasterTsigKeys(Array.from(new Set(tsigAllow.map((s) => s.trim()).filter(Boolean))));
       setAlsoNotify(getMeta('ALSO-NOTIFY').join('\n'));
 
       // Secondary/Slave incoming transfer settings
@@ -234,7 +234,6 @@ function ZoneDetailPage() {
           }),
         ]);
       } else {
-        const tsigList = parseLines(masterTsigKeys);
         await Promise.all([
           apiFetch(`/servers/${selectedServerId}/zones/${encZone}/metadata/ALLOW-AXFR-FROM`, {
             method: 'PUT',
@@ -246,7 +245,7 @@ function ZoneDetailPage() {
           }),
           apiFetch(`/servers/${selectedServerId}/zones/${encZone}`, {
             method: 'PUT',
-            body: JSON.stringify({ master_tsig_key_ids: tsigList }),
+            body: JSON.stringify({ master_tsig_key_ids: masterTsigKeys }),
           }),
         ]);
       }
@@ -718,43 +717,51 @@ function ZoneDetailPage() {
                   </HStack>
 
                   <Grid templateColumns={{ base: '1fr', lg: 'repeat(2, 1fr)' }} gap="5" w="full">
-                    <Box>
-                      <Text fontSize="sm" fontWeight="600" mb="1">
-                        AXFR-MASTER-TSIG (プライマリからの受信時に使用する TSIG 鍵名)
-                      </Text>
+                    <Flex direction="column">
+                      <Flex justify="space-between" align="center" mb="1" wrap="wrap" gap="1">
+                        <Text fontSize="sm" fontWeight="600">
+                          AXFR-MASTER-TSIG (プライマリからの受信時に使用する TSIG 鍵)
+                        </Text>
+                        <Link
+                          to="/tsig"
+                          style={{ fontSize: '12px', color: '#0F766E', fontWeight: 500 }}
+                        >
+                          TSIG 鍵管理 →
+                        </Link>
+                      </Flex>
                       <Text fontSize="xs" color="#64748B" mb="2">
                         PowerDNS v5.1.x では <code className="mono">PUT /zones/{'{zone_id}'}</code> の{' '}
-                        <code className="mono">slave_tsig_key_ids</code> 経由で安全に更新されます（未設定時は空欄）。
+                        <code className="mono">slave_tsig_key_ids</code> 経由で安全に更新されます。
                       </Text>
-                      <Input
-                        className="mono"
-                        size="sm"
-                        placeholder="例: primary-sync-key. (未設定)"
-                        value={slaveTsigKey}
-                        onChange={(e) => setSlaveTsigKey(e.target.value)}
-                        disabled={!canWrite}
-                      />
-                      {tsigKeys.length > 0 && (
-                        <HStack gap="1.5" mt="2" wrap="wrap">
-                          <Text fontSize="xs" color="#64748B">
-                            登録済み鍵を選択:
-                          </Text>
-                          {tsigKeys.map((k) => (
-                            <Button
-                              key={k.name}
-                              size="2xs"
-                              variant="outline"
-                              className="mono"
-                              onClick={() => setSlaveTsigKey(k.id || k.name)}
-                            >
-                              {k.name}
-                            </Button>
-                          ))}
-                        </HStack>
-                      )}
-                    </Box>
+                      <Box mt="auto">
+                        <select
+                          id="slave-tsig-key-select"
+                          className="select-native mono"
+                          style={{ height: '36px', fontSize: '13px' }}
+                          value={slaveTsigKey}
+                          onChange={(e) => setSlaveTsigKey(e.target.value)}
+                          disabled={!canWrite}
+                        >
+                          <option value="">未設定（TSIG 認証なし）</option>
+                          {tsigKeys.map((k) => {
+                            const keyId = k.id || k.name;
+                            return (
+                              <option key={keyId} value={keyId}>
+                                {k.name} ({k.algorithm})
+                              </option>
+                            );
+                          })}
+                          {slaveTsigKey &&
+                            !tsigKeys.some((k) => (k.id || k.name) === slaveTsigKey) && (
+                              <option value={slaveTsigKey}>
+                                {slaveTsigKey} (未登録の既存設定)
+                              </option>
+                            )}
+                        </select>
+                      </Box>
+                    </Flex>
 
-                    <Box>
+                    <Flex direction="column">
                       <Text fontSize="sm" fontWeight="600" mb="1">
                         AXFR-SOURCE (AXFR / IXFR 送信元 IP アドレス)
                       </Text>
@@ -762,6 +769,7 @@ function ZoneDetailPage() {
                         セカンダリがプライマリへ接続する際のバインド元 IP を指定します（空欄時は OS 既定）。
                       </Text>
                       <Input
+                        mt="auto"
                         className="mono"
                         size="sm"
                         placeholder="例: 192.0.2.20 (省略時は OS 既定)"
@@ -769,7 +777,7 @@ function ZoneDetailPage() {
                         onChange={(e) => setAxfrSource(e.target.value)}
                         disabled={!canWrite}
                       />
-                    </Box>
+                    </Flex>
                   </Grid>
                 </>
               ) : (
@@ -855,55 +863,190 @@ function ZoneDetailPage() {
                   </Grid>
 
                   <Box w="full">
-                    <HStack justify="space-between" mb="1" wrap="wrap" gap="1">
-                      <Text fontSize="sm" fontWeight="600">
-                        TSIG-ALLOW-AXFR (AXFR を許可する TSIG 鍵名 / 1行1件)
-                      </Text>
-                      {!masterTsigKeys.trim() && (
-                        <Badge size="xs" colorPalette="gray">
-                          未設定
-                        </Badge>
-                      )}
-                    </HStack>
-                    <Text fontSize="xs" color="#64748B" mb="1.5">
-                      PowerDNS v5.1.x API の <code className="mono">master_tsig_key_ids</code> を通じて更新します。
-                    </Text>
-                    <Textarea
-                      className="mono"
-                      size="sm"
-                      rows={3}
-                      placeholder="例: transfer-key."
-                      value={masterTsigKeys}
-                      onChange={(e) => setMasterTsigKeys(e.target.value)}
-                      disabled={!canWrite}
-                    />
-                    {tsigKeys.length > 0 && (
-                      <HStack gap="1.5" mt="2" wrap="wrap">
-                        <Text fontSize="xs" color="#64748B">
-                          登録済み鍵を追加:
+                    <Flex justify="space-between" align="center" mb="1" wrap="wrap" gap="2">
+                      <HStack gap="2" wrap="wrap">
+                        <Text fontSize="sm" fontWeight="600">
+                          TSIG-ALLOW-AXFR (AXFR を許可する TSIG 鍵 / 複数選択可)
                         </Text>
-                        {tsigKeys.map((k) => (
-                          <Button
-                            key={k.name}
-                            size="2xs"
-                            variant="outline"
-                            className="mono"
-                            onClick={() => {
-                              const keyId = k.id || k.name;
-                              const lines = masterTsigKeys
-                                .split('\n')
-                                .map((s) => s.trim())
-                                .filter(Boolean);
-                              if (!lines.includes(keyId)) {
-                                setMasterTsigKeys([...lines, keyId].join('\n'));
-                              }
-                            }}
-                          >
-                            + {k.name}
-                          </Button>
-                        ))}
+                        <Badge
+                          size="xs"
+                          colorPalette={masterTsigKeys.length > 0 ? 'teal' : 'gray'}
+                        >
+                          {masterTsigKeys.length > 0
+                            ? `${masterTsigKeys.length} 件選択中`
+                            : '未設定'}
+                        </Badge>
                       </HStack>
-                    )}
+                      <HStack gap="3">
+                        {canWrite && masterTsigKeys.length > 0 && (
+                          <Button
+                            type="button"
+                            size="2xs"
+                            variant="ghost"
+                            color="#64748B"
+                            onClick={() => setMasterTsigKeys([])}
+                          >
+                            選択をすべて解除
+                          </Button>
+                        )}
+                        <Link
+                          to="/tsig"
+                          style={{ fontSize: '12px', color: '#0F766E', fontWeight: 500 }}
+                        >
+                          TSIG 鍵管理 →
+                        </Link>
+                      </HStack>
+                    </Flex>
+                    <Text fontSize="xs" color="#64748B" mb="2.5">
+                      登録済みの TSIG 鍵から選択してください（PowerDNS v5.1.x API の{' '}
+                      <code className="mono">master_tsig_key_ids</code> を通じて更新します）。
+                    </Text>
+
+                    {(() => {
+                      const registeredIds = new Set(tsigKeys.map((k) => k.id || k.name));
+                      const extraKeys = masterTsigKeys.filter((id) => !registeredIds.has(id));
+                      const toggleKey = (keyId: string) => {
+                        if (!canWrite) return;
+                        setMasterTsigKeys((prev) =>
+                          prev.includes(keyId)
+                            ? prev.filter((id) => id !== keyId)
+                            : [...prev, keyId]
+                        );
+                      };
+
+                      if (tsigKeys.length === 0 && extraKeys.length === 0) {
+                        return (
+                          <Box
+                            py="3"
+                            px="4"
+                            border="1px dashed #CBD5E1"
+                            borderRadius="6px"
+                            bg="#F8FAFC"
+                          >
+                            <Text fontSize="xs" color="#64748B">
+                              この PowerDNS サーバには TSIG 鍵が登録されていません。
+                              <Link
+                                to="/tsig"
+                                style={{
+                                  color: '#0F766E',
+                                  fontWeight: 600,
+                                  marginLeft: '6px',
+                                }}
+                              >
+                                TSIG 鍵管理で作成する →
+                              </Link>
+                            </Text>
+                          </Box>
+                        );
+                      }
+
+                      return (
+                        <Grid
+                          templateColumns={{
+                            base: '1fr',
+                            sm: 'repeat(2, 1fr)',
+                            lg: 'repeat(3, 1fr)',
+                          }}
+                          gap="2.5"
+                          w="full"
+                        >
+                          {tsigKeys.map((k) => {
+                            const keyId = k.id || k.name;
+                            const checked = masterTsigKeys.includes(keyId);
+                            return (
+                              <Box
+                                key={keyId}
+                                as="label"
+                                display="flex"
+                                alignItems="center"
+                                justifyContent="space-between"
+                                gap="2"
+                                px="3"
+                                py="2.5"
+                                borderRadius="6px"
+                                border="1px solid"
+                                borderColor={checked ? '#0F766E' : '#E2E8F0'}
+                                bg={checked ? '#F0FDFA' : '#FFFFFF'}
+                                cursor={canWrite ? 'pointer' : 'not-allowed'}
+                                opacity={canWrite ? 1 : 0.7}
+                                transition="all 0.12s ease"
+                                _hover={canWrite ? { borderColor: '#0F766E' } : undefined}
+                              >
+                                <HStack gap="2.5" minW="0">
+                                  <input
+                                    type="checkbox"
+                                    checked={checked}
+                                    disabled={!canWrite}
+                                    onChange={() => toggleKey(keyId)}
+                                    style={{
+                                      width: '15px',
+                                      height: '15px',
+                                      accentColor: '#0F766E',
+                                      flexShrink: 0,
+                                    }}
+                                  />
+                                  <Text
+                                    className="mono"
+                                    fontSize="xs"
+                                    fontWeight="600"
+                                    color="#0F172A"
+                                    truncate
+                                  >
+                                    {k.name}
+                                  </Text>
+                                </HStack>
+                                <Badge size="xs" colorPalette={checked ? 'teal' : 'gray'} className="mono" flexShrink={0}>
+                                  {k.algorithm}
+                                </Badge>
+                              </Box>
+                            );
+                          })}
+                          {extraKeys.map((keyId) => (
+                            <Box
+                              key={keyId}
+                              as="label"
+                              display="flex"
+                              alignItems="center"
+                              justifyContent="space-between"
+                              gap="2"
+                              px="3"
+                              py="2.5"
+                              borderRadius="6px"
+                              border="1px solid #F59E0B"
+                              bg="#FFFBEB"
+                              cursor={canWrite ? 'pointer' : 'not-allowed'}
+                            >
+                              <HStack gap="2.5" minW="0">
+                                <input
+                                  type="checkbox"
+                                  checked={true}
+                                  disabled={!canWrite}
+                                  onChange={() => toggleKey(keyId)}
+                                  style={{
+                                    width: '15px',
+                                    height: '15px',
+                                    accentColor: '#B45309',
+                                    flexShrink: 0,
+                                  }}
+                                />
+                                <Text
+                                  className="mono"
+                                  fontSize="xs"
+                                  fontWeight="600"
+                                  color="#78350F"
+                                  truncate
+                                >
+                                  {keyId}
+                                </Text>
+                              </HStack>
+                              <Badge size="xs" colorPalette="orange" flexShrink={0}>
+                                未登録
+                              </Badge>
+                            </Box>
+                          ))}
+                        </Grid>
+                      );
+                    })()}
                   </Box>
                 </>
               )}
