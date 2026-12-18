@@ -47,6 +47,7 @@ async fn setup() -> Harness {
         session_renewal_interval_secs: 900,
         reauth_window_secs: 300,
         allowed_origin: "http://localhost:5173".to_string(),
+        trusted_proxies: vec![],
     });
     let state = AppState {
         pool,
