@@ -961,13 +961,26 @@ pub async fn mfa_enroll(
     let now = Utc::now().to_rfc3339();
 
     sqlx::query!(
-        "UPDATE users SET mfa_secret_enc = ?1, mfa_enabled = 0, updated_at = ?2 WHERE id = ?3",
+        "UPDATE users SET mfa_pending_secret_enc = ?1, updated_at = ?2 WHERE id = ?3",
         enc,
         now,
         auth.user.id
     )
     .execute(&state.pool)
     .await?;
+
+    audit::record_event(
+        &state.pool,
+        Some(&auth.user.id),
+        Some(&auth.user.username),
+        "mfa_enrollment_started",
+        "success",
+        &auth.ip_address,
+        &auth.user_agent,
+        None,
+        None,
+    )
+    .await;
 
     let uri = totp::otpauth_uri("PowerDNS Web Client", &auth.user.username, &secret);
     Ok(Json(MfaEnrollResponse {
@@ -990,14 +1003,14 @@ pub async fn mfa_confirm(
     auth.require_recent_reauth(state.config.reauth_window_secs)?;
 
     let row = sqlx::query!(
-        "SELECT mfa_secret_enc FROM users WHERE id = ?1",
+        "SELECT mfa_pending_secret_enc FROM users WHERE id = ?1",
         auth.user.id
     )
     .fetch_one(&state.pool)
     .await?;
 
     let enc = row
-        .mfa_secret_enc
+        .mfa_pending_secret_enc
         .as_deref()
         .ok_or_else(|| AppError::BadRequest("Start MFA enrollment first.".to_string()))?;
     let secret = crypto::decrypt_secret(&state.config.encryption_key, enc)?;
@@ -1010,14 +1023,27 @@ pub async fn mfa_confirm(
 
     // The stored step belongs to the previous secret; start the new secret at this code's step.
     let now = Utc::now().to_rfc3339();
-    sqlx::query!(
-        "UPDATE users SET mfa_enabled = 1, mfa_last_step = ?1, updated_at = ?2 WHERE id = ?3",
+    let swapped = sqlx::query!(
+        r#"
+        UPDATE users
+        SET mfa_secret_enc = mfa_pending_secret_enc,
+            mfa_pending_secret_enc = NULL,
+            mfa_enabled = 1,
+            mfa_last_step = ?1,
+            updated_at = ?2
+        WHERE id = ?3 AND mfa_pending_secret_enc = ?4
+        "#,
         step,
         now,
-        auth.user.id
+        auth.user.id,
+        enc
     )
     .execute(&state.pool)
     .await?;
+    // A concurrent enroll replaced the pending secret after we verified against it
+    if swapped.rows_affected() == 0 {
+        return Err(AppError::BadRequest("Start MFA enrollment first.".to_string()));
+    }
 
     // Rotate session ID on security level change (OWASP)
     let (new_raw, new_csrf) =
@@ -1052,7 +1078,7 @@ pub async fn mfa_disable(
 
     let now = Utc::now().to_rfc3339();
     sqlx::query!(
-        "UPDATE users SET mfa_enabled = 0, mfa_secret_enc = NULL, updated_at = ?1 WHERE id = ?2",
+        "UPDATE users SET mfa_enabled = 0, mfa_secret_enc = NULL, mfa_pending_secret_enc = NULL, updated_at = ?1 WHERE id = ?2",
         now,
         auth.user.id
     )

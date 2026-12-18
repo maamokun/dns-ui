@@ -255,3 +255,26 @@ async fn test_totp_code_cannot_be_replayed() {
     .await;
     assert_eq!(resp.status(), StatusCode::UNAUTHORIZED);
 }
+
+// A9: starting a new enrollment leaves the confirmed secret, and MFA itself, in force.
+#[tokio::test]
+async fn test_mfa_enroll_does_not_disable_live_mfa() {
+    let (app, state) = setup_app(|_| {}).await;
+    let admin = create_admin(&app).await;
+    let (secret, session) = enable_mfa(&app, &admin).await;
+
+    let resp = send(&app, authed("POST", "/api/auth/mfa/enroll", &session).body(Body::empty()).unwrap()).await;
+    assert_eq!(resp.status(), StatusCode::OK);
+
+    let challenge = mfa_challenge(&app).await;
+    let resp = mfa_verify(&app, &challenge, &totp_now(&secret, 1)).await;
+    assert_eq!(resp.status(), StatusCode::OK);
+
+    let audited: i64 = sqlx::query_scalar(
+        "SELECT COUNT(*) FROM audit_logs WHERE event_type = 'mfa_enrollment_started'",
+    )
+    .fetch_one(&state.pool)
+    .await
+    .unwrap();
+    assert_eq!(audited, 2);
+}
