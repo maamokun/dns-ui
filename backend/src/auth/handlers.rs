@@ -33,6 +33,27 @@ const LOCKOUT_WINDOW_SECS: i64 = 900; // 15 minutes observation window
 /// Login accepts a username (max 64) or an email; 254 is the longest valid email address.
 const MAX_LOGIN_IDENTIFIER_LEN: usize = 254;
 
+/// Accepts a TOTP code only if its time step is newer than the last one this user spent,
+/// so an observed code cannot be replayed within its validity window.
+async fn verify_totp_once(
+    state: &AppState,
+    user_id: &str,
+    secret: &str,
+    code: &str,
+) -> AppResult<bool> {
+    let Some(step) = totp::verify_code(secret, code) else {
+        return Ok(false);
+    };
+    let res = sqlx::query!(
+        "UPDATE users SET mfa_last_step = ?1 WHERE id = ?2 AND (mfa_last_step IS NULL OR mfa_last_step < ?1)",
+        step,
+        user_id
+    )
+    .execute(&state.pool)
+    .await?;
+    Ok(res.rows_affected() == 1)
+}
+
 #[derive(Serialize)]
 pub struct AuthStatusResponse {
     pub needs_setup: bool,
@@ -532,7 +553,7 @@ pub async fn verify_mfa_login(
         .ok_or(AppError::InvalidCredentials)?;
     let secret = crypto::decrypt_secret(&state.config.encryption_key, secret_enc)?;
 
-    if !totp::verify_code(&secret, &req.code) {
+    if !verify_totp_once(&state, &challenge.user_id, &secret, &req.code).await? {
         audit::record_event(
             &state.pool,
             Some(&challenge.user_id),
@@ -704,7 +725,7 @@ pub async fn reauthenticate(
         let code = req.totp_code.as_deref().unwrap_or("");
         let secret_enc = row.mfa_secret_enc.as_deref().ok_or(AppError::InvalidCredentials)?;
         let secret = crypto::decrypt_secret(&state.config.encryption_key, secret_enc)?;
-        if !totp::verify_code(&secret, code) {
+        if !verify_totp_once(&state, &auth.user.id, &secret, code).await? {
             audit::record_event(
                 &state.pool,
                 Some(&auth.user.id),
@@ -981,15 +1002,17 @@ pub async fn mfa_confirm(
         .ok_or_else(|| AppError::BadRequest("Start MFA enrollment first.".to_string()))?;
     let secret = crypto::decrypt_secret(&state.config.encryption_key, enc)?;
 
-    if !totp::verify_code(&secret, &req.code) {
+    let Some(step) = totp::verify_code(&secret, &req.code) else {
         return Err(AppError::BadRequest(
             "Invalid verification code. Please check your authenticator app clock.".to_string(),
         ));
-    }
+    };
 
+    // The stored step belongs to the previous secret; start the new secret at this code's step.
     let now = Utc::now().to_rfc3339();
     sqlx::query!(
-        "UPDATE users SET mfa_enabled = 1, updated_at = ?1 WHERE id = ?2",
+        "UPDATE users SET mfa_enabled = 1, mfa_last_step = ?1, updated_at = ?2 WHERE id = ?3",
+        step,
         now,
         auth.user.id
     )

@@ -8,7 +8,8 @@ use axum::{
 };
 use http_body_util::BodyExt;
 use pdns_web_backend::{
-    auth::middleware::IpRateLimiter, build_router, config::AppConfig, db, AppState,
+    auth::{middleware::IpRateLimiter, totp},
+    build_router, config::AppConfig, db, AppState,
 };
 use serde_json::{json, Value};
 use std::{net::SocketAddr, sync::Arc};
@@ -141,4 +142,116 @@ async fn test_login_rejects_oversized_username_without_logging_it() {
             .await
             .unwrap();
     assert_eq!(logged, 0);
+}
+
+/// A logged-in session: cookie header value and CSRF token.
+struct Session {
+    cookie: String,
+    csrf: String,
+}
+
+fn sid_cookie(resp: &axum::response::Response) -> Option<String> {
+    resp.headers()
+        .get_all(header::SET_COOKIE)
+        .iter()
+        .filter_map(|v| v.to_str().ok()?.split(';').next())
+        .filter(|pair| pair.starts_with("sid=") && pair.len() > 4)
+        .last()
+        .map(str::to_string)
+}
+
+fn authed(method: &str, uri: &str, session: &Session) -> axum::http::request::Builder {
+    Request::builder()
+        .method(method)
+        .uri(uri)
+        .header(header::CONTENT_TYPE, "application/json")
+        .header(header::COOKIE, &session.cookie)
+        .header("x-csrf-token", &session.csrf)
+}
+
+async fn create_admin(app: &Router) -> Session {
+    let resp = send(app, setup_request("admin")).await;
+    assert_eq!(resp.status(), StatusCode::OK);
+    let cookie = sid_cookie(&resp).unwrap();
+    let csrf = read_json(resp).await["csrf_token"].as_str().unwrap().to_string();
+    Session { cookie, csrf }
+}
+
+fn totp_now(secret: &str, offset_steps: i64) -> String {
+    totp::compute_code(secret, chrono::Utc::now().timestamp() + offset_steps * 30).unwrap()
+}
+
+/// Enrolls and confirms MFA with the current code; returns the secret and the rotated session.
+async fn enable_mfa(app: &Router, session: &Session) -> (String, Session) {
+    let resp = send(app, authed("POST", "/api/auth/mfa/enroll", session).body(Body::empty()).unwrap()).await;
+    assert_eq!(resp.status(), StatusCode::OK);
+    let secret = read_json(resp).await["secret"].as_str().unwrap().to_string();
+    let resp = send(
+        app,
+        authed("POST", "/api/auth/mfa/confirm", session)
+            .body(Body::from(json!({ "code": totp_now(&secret, 0) }).to_string()))
+            .unwrap(),
+    )
+    .await;
+    assert_eq!(resp.status(), StatusCode::OK);
+    let cookie = sid_cookie(&resp).unwrap();
+    let csrf = read_json(resp).await["csrf_token"].as_str().unwrap().to_string();
+    (secret, Session { cookie, csrf })
+}
+
+async fn mfa_challenge(app: &Router) -> String {
+    let resp = send(
+        app,
+        post_json("/api/auth/login")
+            .body(Body::from(json!({ "username": "admin", "password": PASSWORD }).to_string()))
+            .unwrap(),
+    )
+    .await;
+    assert_eq!(resp.status(), StatusCode::OK);
+    let body = read_json(resp).await;
+    assert_eq!(body["status"], "mfa_required");
+    body["challenge_token"].as_str().unwrap().to_string()
+}
+
+async fn mfa_verify(app: &Router, challenge: &str, code: &str) -> axum::response::Response {
+    send(
+        app,
+        post_json("/api/auth/mfa/verify")
+            .body(Body::from(json!({ "challenge_token": challenge, "code": code }).to_string()))
+            .unwrap(),
+    )
+    .await
+}
+
+// A8: a TOTP code is accepted once; replaying it at login or reauth fails.
+#[tokio::test]
+async fn test_totp_code_cannot_be_replayed() {
+    let (app, _state) = setup_app(|_| {}).await;
+    let admin = create_admin(&app).await;
+    let (secret, _) = enable_mfa(&app, &admin).await;
+
+    // The code just used to confirm enrollment is spent.
+    let challenge = mfa_challenge(&app).await;
+    let resp = mfa_verify(&app, &challenge, &totp_now(&secret, 0)).await;
+    assert_eq!(resp.status(), StatusCode::UNAUTHORIZED);
+
+    // The next step's code works once...
+    let next_code = totp_now(&secret, 1);
+    let resp = mfa_verify(&app, &challenge, &next_code).await;
+    assert_eq!(resp.status(), StatusCode::OK);
+    let cookie = sid_cookie(&resp).unwrap();
+    let csrf = read_json(resp).await["csrf_token"].as_str().unwrap().to_string();
+    let session = Session { cookie, csrf };
+
+    // ...and not again for step-up re-authentication.
+    let resp = send(
+        &app,
+        authed("POST", "/api/auth/reauth", &session)
+            .body(Body::from(
+                json!({ "current_password": PASSWORD, "totp_code": next_code }).to_string(),
+            ))
+            .unwrap(),
+    )
+    .await;
+    assert_eq!(resp.status(), StatusCode::UNAUTHORIZED);
 }

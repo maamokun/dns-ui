@@ -271,7 +271,8 @@ async fn test_owasp_auth_session_csrf_lockout_and_mfa_flow() {
     assert_eq!(mfa_step["status"], "mfa_required");
     let challenge = mfa_step["challenge_token"].as_str().unwrap().to_string();
 
-    let code2 = totp::compute_code(&totp_secret, chrono::Utc::now().timestamp()).unwrap();
+    // Next time step: the enrollment code's step is already spent (replay protection)
+    let code2 = totp::compute_code(&totp_secret, chrono::Utc::now().timestamp() + 30).unwrap();
     let resp = app
         .clone()
         .oneshot(
