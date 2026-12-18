@@ -151,7 +151,7 @@ pub fn build_router(state: AppState) -> Router {
         )
         .route(
             "/servers/{server_id}/tsigkeys/{key_id}",
-            delete(pdns::handlers::delete_tsigkey),
+            get(pdns::handlers::get_tsigkey).delete(pdns::handlers::delete_tsigkey),
         )
         // AXFR / IXFR Zone Transfers
         .route("/transfers/axfr", post(dns_transfer::handlers::run_axfr))

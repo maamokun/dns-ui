@@ -673,6 +673,31 @@ pub async fn list_tsigkeys(
     Ok(Json(client.list_tsigkeys().await?))
 }
 
+pub async fn get_tsigkey(
+    State(state): State<AppState>,
+    auth: AuthenticatedUser,
+    Path((server_id, key_id)): Path<(String, String)>,
+) -> AppResult<Json<TsigKey>> {
+    auth.require_role_at_least("operator")?;
+    let (_, client) = resolve_pdns_client(&state, &server_id).await?;
+    let key = client.get_tsigkey(&key_id).await?;
+
+    audit::record_event(
+        &state.pool,
+        Some(&auth.user.id),
+        Some(&auth.user.username),
+        "tsigkey_viewed",
+        "success",
+        &auth.ip_address,
+        &auth.user_agent,
+        Some(&key.name),
+        Some(serde_json::json!({ "algorithm": key.algorithm })),
+    )
+    .await;
+
+    Ok(Json(key))
+}
+
 pub async fn create_tsigkey(
     State(state): State<AppState>,
     auth: AuthenticatedUser,
@@ -684,7 +709,15 @@ pub async fn create_tsigkey(
         req.name.push('.');
     }
     let (_, client) = resolve_pdns_client(&state, &server_id).await?;
-    let created = client.create_tsigkey(&req).await?;
+    let mut created = client.create_tsigkey(&req).await?;
+
+    // Ensure the generated Base64 secret is populated even if PowerDNS omits it on POST
+    if created.key.as_deref().unwrap_or("").trim().is_empty() {
+        let lookup_id = created.id.as_deref().unwrap_or(&created.name);
+        if let Ok(full) = client.get_tsigkey(lookup_id).await {
+            created = full;
+        }
+    }
 
     audit::record_event(
         &state.pool,
