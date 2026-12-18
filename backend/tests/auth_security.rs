@@ -314,3 +314,60 @@ async fn test_mfa_login_wrong_codes_burn_challenge_and_lock_account() {
     .await;
     assert_eq!(resp.status(), StatusCode::UNAUTHORIZED);
 }
+
+async fn me_status(app: &Router, session: &Session) -> StatusCode {
+    send(app, authed("GET", "/api/auth/me", session).body(Body::empty()).unwrap())
+        .await
+        .status()
+}
+
+// A7: password guessing through step-up reauth locks the account and kills the session.
+#[tokio::test]
+async fn test_reauth_wrong_passwords_lock_account_and_revoke_session() {
+    let (app, _state) = setup_app(|_| {}).await;
+    let admin = create_admin(&app).await;
+    let wrong = || {
+        authed("POST", "/api/auth/reauth", &admin)
+            .body(Body::from(json!({ "current_password": "not the password 123" }).to_string()))
+            .unwrap()
+    };
+    for _ in 0..4 {
+        assert_eq!(send(&app, wrong()).await.status(), StatusCode::UNAUTHORIZED);
+        assert_eq!(me_status(&app, &admin).await, StatusCode::OK);
+    }
+    let resp = send(&app, wrong()).await;
+    assert_eq!(resp.status(), StatusCode::UNAUTHORIZED);
+    assert_eq!(read_json(resp).await["code"], "UNAUTHORIZED");
+    assert_eq!(me_status(&app, &admin).await, StatusCode::UNAUTHORIZED);
+}
+
+// A7: the same applies to change-password, and the lock refuses the real password afterwards.
+#[tokio::test]
+async fn test_change_password_wrong_passwords_lock_account_and_revoke_session() {
+    let (app, _state) = setup_app(|_| {}).await;
+    let admin = create_admin(&app).await;
+    for _ in 0..5 {
+        send(
+            &app,
+            authed("POST", "/api/auth/change-password", &admin)
+                .body(Body::from(
+                    json!({
+                        "current_password": "not the password 123",
+                        "new_password": "another long passphrase 99"
+                    })
+                    .to_string(),
+                ))
+                .unwrap(),
+        )
+        .await;
+    }
+    assert_eq!(me_status(&app, &admin).await, StatusCode::UNAUTHORIZED);
+    let resp = send(
+        &app,
+        post_json("/api/auth/login")
+            .body(Body::from(json!({ "username": "admin", "password": PASSWORD }).to_string()))
+            .unwrap(),
+    )
+    .await;
+    assert_eq!(resp.status(), StatusCode::UNAUTHORIZED);
+}

@@ -128,6 +128,54 @@ async fn reset_auth_failures(state: &AppState, user_id: &str, now: DateTime<Utc>
     Ok(())
 }
 
+/// Counts a wrong password or TOTP code entered from an existing session. Reaching the
+/// lockout revokes that session, so a stolen session cannot keep guessing.
+async fn record_session_auth_failure(state: &AppState, auth: &AuthenticatedUser) -> AppResult<()> {
+    let (attempts, locked_until) = record_auth_failure(state, &auth.user.id, Utc::now()).await?;
+    if locked_until.is_none() {
+        return Ok(());
+    }
+    delete_session_by_id(&state.pool, &auth.session_id).await?;
+    audit::record_event(
+        &state.pool,
+        Some(&auth.user.id),
+        Some(&auth.user.username),
+        "account_locked",
+        "failure",
+        &auth.ip_address,
+        &auth.user_agent,
+        None,
+        Some(serde_json::json!({ "attempts": attempts, "locked_until": locked_until })),
+    )
+    .await;
+    Err(AppError::Unauthorized)
+}
+
+/// Audits and refuses a password or TOTP check attempted while the account is locked.
+async fn refuse_if_locked(
+    state: &AppState,
+    auth: &AuthenticatedUser,
+    locked_until: Option<&str>,
+    event_type: &str,
+) -> bool {
+    if !is_locked(locked_until, Utc::now()) {
+        return false;
+    }
+    audit::record_event(
+        &state.pool,
+        Some(&auth.user.id),
+        Some(&auth.user.username),
+        event_type,
+        "blocked",
+        &auth.ip_address,
+        &auth.user_agent,
+        None,
+        Some(serde_json::json!({ "locked_until": locked_until })),
+    )
+    .await;
+    true
+}
+
 fn is_locked(locked_until: Option<&str>, now: DateTime<Utc>) -> bool {
     locked_until
         .and_then(parse_rfc3339)
@@ -775,11 +823,15 @@ pub async fn reauthenticate(
     Json(req): Json<ReauthRequest>,
 ) -> AppResult<impl IntoResponse> {
     let row = sqlx::query!(
-        "SELECT password_hash, mfa_enabled, mfa_secret_enc FROM users WHERE id = ?1",
+        "SELECT password_hash, mfa_enabled, mfa_secret_enc, locked_until FROM users WHERE id = ?1",
         auth.user.id
     )
     .fetch_one(&state.pool)
     .await?;
+
+    if refuse_if_locked(&state, &auth, row.locked_until.as_deref(), "reauth_blocked_locked").await {
+        return Err(AppError::InvalidCredentials);
+    }
 
     let pw_ok = verify_password_async(req.current_password, row.password_hash).await;
     if !pw_ok {
@@ -795,6 +847,7 @@ pub async fn reauthenticate(
             None,
         )
         .await;
+        record_session_auth_failure(&state, &auth).await?;
         return Err(AppError::InvalidCredentials);
     }
 
@@ -815,9 +868,11 @@ pub async fn reauthenticate(
                 None,
             )
             .await;
+            record_session_auth_failure(&state, &auth).await?;
             return Err(AppError::InvalidCredentials);
         }
     }
+    reset_auth_failures(&state, &auth.user.id, Utc::now()).await?;
 
     // Rotate session ID & CSRF token after re-authentication (OWASP)
     let (new_raw_token, new_csrf_token) =
@@ -865,11 +920,16 @@ pub async fn change_password(
     Json(req): Json<ChangePasswordRequest>,
 ) -> AppResult<impl IntoResponse> {
     let row = sqlx::query!(
-        "SELECT password_hash, mfa_enabled FROM users WHERE id = ?1",
+        "SELECT password_hash, mfa_enabled, locked_until FROM users WHERE id = ?1",
         auth.user.id
     )
     .fetch_one(&state.pool)
     .await?;
+
+    let wrong_password = || AppError::BadRequest("Current password verification failed.".to_string());
+    if refuse_if_locked(&state, &auth, row.locked_until.as_deref(), "password_change_blocked_locked").await {
+        return Err(wrong_password());
+    }
 
     let valid = verify_password_async(req.current_password, row.password_hash).await;
     if !valid {
@@ -885,10 +945,10 @@ pub async fn change_password(
             None,
         )
         .await;
-        return Err(AppError::BadRequest(
-            "Current password verification failed.".to_string(),
-        ));
+        record_session_auth_failure(&state, &auth).await?;
+        return Err(wrong_password());
     }
+    reset_auth_failures(&state, &auth.user.id, Utc::now()).await?;
 
     validate_new_password(&req.new_password, Some(&auth.user.username), row.mfa_enabled)?;
 
