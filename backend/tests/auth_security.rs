@@ -13,6 +13,8 @@ use serde_json::json;
 use std::{net::SocketAddr, sync::Arc};
 use tower::ServiceExt;
 
+const PASSWORD: &str = "cobalt glacier lantern 2026";
+
 async fn setup_app(tweak: impl FnOnce(&mut AppConfig)) -> (Router, AppState) {
     let pool = db::init_pool("sqlite::memory:").await.unwrap();
     let mut config = AppConfig {
@@ -83,4 +85,30 @@ async fn test_client_ip_from_trusted_proxy_uses_rightmost_untrusted_hop() {
     .await;
     assert_eq!(resp.status(), StatusCode::UNAUTHORIZED);
     assert_eq!(login_audit_ip(&state).await, "198.51.100.7");
+}
+
+fn setup_request(username: &str) -> Request<Body> {
+    post_json("/api/auth/setup")
+        .body(Body::from(
+            json!({ "username": username, "password": PASSWORD }).to_string(),
+        ))
+        .unwrap()
+}
+
+// A10: two racing setup requests must not both create an admin.
+#[tokio::test]
+async fn test_concurrent_initial_setup_creates_one_admin() {
+    let (app, state) = setup_app(|_| {}).await;
+    let (a, b) = tokio::join!(
+        send(&app, setup_request("first-admin")),
+        send(&app, setup_request("second-admin")),
+    );
+    let mut statuses = [a.status(), b.status()];
+    statuses.sort();
+    assert_eq!(statuses, [StatusCode::OK, StatusCode::FORBIDDEN]);
+    let users: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM users")
+        .fetch_one(&state.pool)
+        .await
+        .unwrap();
+    assert_eq!(users, 1);
 }

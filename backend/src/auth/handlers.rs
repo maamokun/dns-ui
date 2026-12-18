@@ -112,13 +112,15 @@ pub async fn setup_initial_admin(
     let now = Utc::now().to_rfc3339();
     let role = "admin";
 
-    sqlx::query!(
+    // The COUNT above is only a fast path; this insert is what makes setup one-shot.
+    let inserted = sqlx::query!(
         r#"
         INSERT INTO users (
             id, username, email, password_hash, role, is_active, mfa_enabled,
             created_at, updated_at
         )
-        VALUES (?1, ?2, ?3, ?4, ?5, 1, 0, ?6, ?7)
+        SELECT ?1, ?2, ?3, ?4, ?5, 1, 0, ?6, ?7
+        WHERE NOT EXISTS (SELECT 1 FROM users)
         "#,
         user_id,
         username,
@@ -130,6 +132,9 @@ pub async fn setup_initial_admin(
     )
     .execute(&state.pool)
     .await?;
+    if inserted.rows_affected() == 0 {
+        return Err(AppError::Forbidden);
+    }
 
     let created = create_session(&state.pool, &state.config, &user_id, &ip, &ua).await?;
     let cookie = build_session_cookie(&state.config, created.raw_token);
