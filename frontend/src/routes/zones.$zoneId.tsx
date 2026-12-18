@@ -6,6 +6,7 @@ import {
   Box,
   Button,
   Flex,
+  Grid,
   Heading,
   HStack,
   Input,
@@ -68,6 +69,8 @@ function ZoneDetailPage() {
 
   const [rrFilter, setRrFilter] = useState('');
   const [typeFilter, setTypeFilter] = useState('ALL');
+  const [rrPage, setRrPage] = useState(1);
+  const [rrPageSize, setRrPageSize] = useState(50);
   const [editorOpen, setEditorOpen] = useState(false);
   const [editingRRSet, setEditingRRSet] = useState<RRSet | null>(null);
   const [importOpen, setImportOpen] = useState(false);
@@ -319,6 +322,12 @@ function ZoneDetailPage() {
     }
     return true;
   });
+  const totalRrPages = Math.max(1, Math.ceil(filteredRRSets.length / rrPageSize));
+  const safeRrPage = Math.min(rrPage, totalRrPages);
+  const pagedRRSets = filteredRRSets.slice(
+    (safeRrPage - 1) * rrPageSize,
+    safeRrPage * rrPageSize
+  );
 
   return (
     <VStack align="stretch" gap="6">
@@ -465,14 +474,20 @@ function ZoneDetailPage() {
                   w={{ base: 'full', sm: '240px' }}
                   placeholder="例: www や 192.0.2.10 で絞り込み"
                   value={rrFilter}
-                  onChange={(e) => setRrFilter(e.target.value)}
+                  onChange={(e) => {
+                    setRrFilter(e.target.value);
+                    setRrPage(1);
+                  }}
                 />
                 <Box w={{ base: 'full', sm: '130px' }}>
                   <select
                     className="select-native mono"
                     style={{ height: '32px', fontSize: '13px' }}
                     value={typeFilter}
-                    onChange={(e) => setTypeFilter(e.target.value)}
+                    onChange={(e) => {
+                      setTypeFilter(e.target.value);
+                      setRrPage(1);
+                    }}
                   >
                     <option value="ALL">ALL Types</option>
                     {allTypes.map((t) => (
@@ -523,7 +538,7 @@ function ZoneDetailPage() {
                   </Table.Row>
                 </Table.Header>
                 <Table.Body>
-                  {filteredRRSets.map((rr) => (
+                  {pagedRRSets.map((rr) => (
                     <Table.Row key={`${rr.name}-${rr.type}`} _hover={{ bg: '#F8FAFC' }}>
                       <Table.Cell className="mono" fontSize="xs" fontWeight="600">
                         {rr.name}
@@ -598,11 +613,65 @@ function ZoneDetailPage() {
                 </Table.Body>
               </Table.Root>
             </Box>
+
+            {filteredRRSets.length > 25 && (
+              <Flex
+                mt="3"
+                pt="3"
+                borderTop="1px solid #E2E8F0"
+                justify="space-between"
+                align="center"
+                wrap="wrap"
+                gap="2"
+              >
+                <Text fontSize="xs" color="#64748B" className="mono">
+                  {(safeRrPage - 1) * rrPageSize + 1}–
+                  {Math.min(safeRrPage * rrPageSize, filteredRRSets.length)} /{' '}
+                  {filteredRRSets.length} RRsets
+                </Text>
+                <HStack gap="2" wrap="wrap">
+                  <Box w="96px">
+                    <select
+                      className="select-native mono"
+                      style={{ height: '28px', fontSize: '12px', padding: '0 8px' }}
+                      value={rrPageSize}
+                      onChange={(e) => {
+                        setRrPageSize(Number(e.target.value));
+                        setRrPage(1);
+                      }}
+                    >
+                      <option value={25}>25 件</option>
+                      <option value={50}>50 件</option>
+                      <option value={100}>100 件</option>
+                    </select>
+                  </Box>
+                  <Button
+                    size="xs"
+                    variant="outline"
+                    disabled={safeRrPage <= 1}
+                    onClick={() => setRrPage((p) => Math.max(1, p - 1))}
+                  >
+                    前へ
+                  </Button>
+                  <Text fontSize="xs" color="#334155" className="mono">
+                    {safeRrPage} / {totalRrPages}
+                  </Text>
+                  <Button
+                    size="xs"
+                    variant="outline"
+                    disabled={safeRrPage >= totalRrPages}
+                    onClick={() => setRrPage((p) => Math.min(totalRrPages, p + 1))}
+                  >
+                    次へ
+                  </Button>
+                </HStack>
+              </Flex>
+            )}
           </Tabs.Content>
 
-          {/* Tab 2: PowerDNS v5.1.x Transfer Policy */}
-          <Tabs.Content value="transfer-policy">
-            <VStack align="stretch" gap="5" maxW="720px">
+          {/* Tab 2: PowerDNS v5.1.x Transfer Policy (full-width responsive layout) */}
+          <Tabs.Content value="transfer-policy" w="full">
+            <VStack align="stretch" gap="5" w="full">
               {metadataError && (
                 <Alert.Root status="warning" size="sm">
                   <Alert.Indicator />
@@ -623,6 +692,7 @@ function ZoneDetailPage() {
                     justify="space-between"
                     wrap="wrap"
                     gap="3"
+                    w="full"
                   >
                     <HStack gap="3">
                       <input
@@ -647,99 +717,145 @@ function ZoneDetailPage() {
                     </Badge>
                   </HStack>
 
-                  <Box>
-                    <Text fontSize="sm" fontWeight="600" mb="1">
-                      AXFR-MASTER-TSIG (プライマリからの受信時に使用する TSIG 鍵名)
-                    </Text>
-                    <Text fontSize="xs" color="#64748B" mb="2">
-                      PowerDNS v5.1.x では <code className="mono">PUT /zones/{'{zone_id}'}</code> の{' '}
-                      <code className="mono">slave_tsig_key_ids</code> 経由で安全に更新されます（未設定時は空欄）。
-                    </Text>
-                    <Input
-                      className="mono"
-                      size="sm"
-                      placeholder="例: primary-sync-key. (未設定)"
-                      value={slaveTsigKey}
-                      onChange={(e) => setSlaveTsigKey(e.target.value)}
-                      disabled={!canWrite}
-                    />
-                    {tsigKeys.length > 0 && (
-                      <HStack gap="1.5" mt="1.5" wrap="wrap">
-                        <Text fontSize="xs" color="#64748B">
-                          登録済み鍵を選択:
-                        </Text>
-                        {tsigKeys.map((k) => (
-                          <Button
-                            key={k.name}
-                            size="2xs"
-                            variant="outline"
-                            className="mono"
-                            onClick={() => setSlaveTsigKey(k.id || k.name)}
-                          >
-                            {k.name}
-                          </Button>
-                        ))}
-                      </HStack>
-                    )}
-                  </Box>
+                  <Grid templateColumns={{ base: '1fr', lg: 'repeat(2, 1fr)' }} gap="5" w="full">
+                    <Box>
+                      <Text fontSize="sm" fontWeight="600" mb="1">
+                        AXFR-MASTER-TSIG (プライマリからの受信時に使用する TSIG 鍵名)
+                      </Text>
+                      <Text fontSize="xs" color="#64748B" mb="2">
+                        PowerDNS v5.1.x では <code className="mono">PUT /zones/{'{zone_id}'}</code> の{' '}
+                        <code className="mono">slave_tsig_key_ids</code> 経由で安全に更新されます（未設定時は空欄）。
+                      </Text>
+                      <Input
+                        className="mono"
+                        size="sm"
+                        placeholder="例: primary-sync-key. (未設定)"
+                        value={slaveTsigKey}
+                        onChange={(e) => setSlaveTsigKey(e.target.value)}
+                        disabled={!canWrite}
+                      />
+                      {tsigKeys.length > 0 && (
+                        <HStack gap="1.5" mt="2" wrap="wrap">
+                          <Text fontSize="xs" color="#64748B">
+                            登録済み鍵を選択:
+                          </Text>
+                          {tsigKeys.map((k) => (
+                            <Button
+                              key={k.name}
+                              size="2xs"
+                              variant="outline"
+                              className="mono"
+                              onClick={() => setSlaveTsigKey(k.id || k.name)}
+                            >
+                              {k.name}
+                            </Button>
+                          ))}
+                        </HStack>
+                      )}
+                    </Box>
 
-                  <Box>
-                    <Text fontSize="sm" fontWeight="600" mb="1">
-                      AXFR-SOURCE (AXFR / IXFR 送信元 IP アドレス)
-                    </Text>
-                    <Input
-                      className="mono"
-                      size="sm"
-                      placeholder="例: 192.0.2.20 (省略時は OS 既定)"
-                      value={axfrSource}
-                      onChange={(e) => setAxfrSource(e.target.value)}
-                      disabled={!canWrite}
-                    />
-                  </Box>
+                    <Box>
+                      <Text fontSize="sm" fontWeight="600" mb="1">
+                        AXFR-SOURCE (AXFR / IXFR 送信元 IP アドレス)
+                      </Text>
+                      <Text fontSize="xs" color="#64748B" mb="2">
+                        セカンダリがプライマリへ接続する際のバインド元 IP を指定します（空欄時は OS 既定）。
+                      </Text>
+                      <Input
+                        className="mono"
+                        size="sm"
+                        placeholder="例: 192.0.2.20 (省略時は OS 既定)"
+                        value={axfrSource}
+                        onChange={(e) => setAxfrSource(e.target.value)}
+                        disabled={!canWrite}
+                      />
+                    </Box>
+                  </Grid>
                 </>
               ) : (
                 <>
-                  <Text fontSize="sm" color="#475569">
-                    Primary / Native ({zone?.kind}) ゾーンからの外向き AXFR 許可・TSIG 認証・NOTIFY 通知先を設定します（PowerDNS v5.1.x 準拠）。
-                  </Text>
+                  <Flex
+                    justify="space-between"
+                    align={{ base: 'flex-start', md: 'center' }}
+                    direction={{ base: 'column', md: 'row' }}
+                    gap="2"
+                    w="full"
+                  >
+                    <Text fontSize="sm" color="#475569">
+                      Primary / Native ({zone?.kind}) ゾーンからの外向き AXFR 許可・TSIG 認証・NOTIFY 通知先を設定します（PowerDNS v5.1.x 準拠）。
+                    </Text>
+                  </Flex>
 
                   <Box
                     py="3"
-                    px="3.5"
+                    px="4"
                     bg="#F8FAFC"
                     borderLeft="3px solid #0F766E"
                     fontSize="xs"
                     color="#475569"
+                    w="full"
                   >
                     PowerDNS Authoritative v5.1.x では、Primary (Master) ゾーンからの配信は AXFR を使用します（
                     <code className="mono">IXFR=1</code> および{' '}
                     <code className="mono">AXFR-MASTER-TSIG</code> は Secondary / Slave ゾーンがプライマリから取得する際の設定のため、Master ゾーンでは表示していません）。
                   </Box>
 
-                  <Box>
-                    <HStack justify="space-between" mb="1">
-                      <Text fontSize="sm" fontWeight="600">
-                        ALLOW-AXFR-FROM (AXFR 許可サブネット CIDR / 1行1件)
+                  <Grid templateColumns={{ base: '1fr', lg: 'repeat(2, 1fr)' }} gap="5" w="full">
+                    <Flex direction="column">
+                      <HStack justify="space-between" mb="1" wrap="wrap" gap="1">
+                        <Text fontSize="sm" fontWeight="600">
+                          ALLOW-AXFR-FROM (AXFR 許可サブネット CIDR / 1行1件)
+                        </Text>
+                        {!allowAxfrFrom.trim() && (
+                          <Badge size="xs" colorPalette="gray">
+                            未設定 (pdns.conf 既定を使用)
+                          </Badge>
+                        )}
+                      </HStack>
+                      <Text fontSize="xs" color="#64748B" mb="2">
+                        許可する IPv4/IPv6 CIDR または <code className="mono">AUTO-NS</code> を 1 行ずつ指定します。
                       </Text>
-                      {!allowAxfrFrom.trim() && (
-                        <Badge size="xs" colorPalette="gray">
-                          未設定 (pdns.conf 既定を使用)
-                        </Badge>
-                      )}
-                    </HStack>
-                    <Textarea
-                      className="mono"
-                      size="sm"
-                      rows={3}
-                      placeholder={'例:\n127.0.0.1/32\n10.0.0.0/8\nAUTO-NS'}
-                      value={allowAxfrFrom}
-                      onChange={(e) => setAllowAxfrFrom(e.target.value)}
-                      disabled={!canWrite}
-                    />
-                  </Box>
+                      <Textarea
+                        mt="auto"
+                        className="mono"
+                        size="sm"
+                        rows={4}
+                        placeholder={'例:\n127.0.0.1/32\n10.0.0.0/8\nAUTO-NS'}
+                        value={allowAxfrFrom}
+                        onChange={(e) => setAllowAxfrFrom(e.target.value)}
+                        disabled={!canWrite}
+                      />
+                    </Flex>
 
-                  <Box>
-                    <HStack justify="space-between" mb="1">
+                    <Flex direction="column">
+                      <HStack justify="space-between" mb="1" wrap="wrap" gap="1">
+                        <Text fontSize="sm" fontWeight="600">
+                          ALSO-NOTIFY (追加 NOTIFY 通知先 IP / IP:Port / 1行1件)
+                        </Text>
+                        {!alsoNotify.trim() && (
+                          <Badge size="xs" colorPalette="gray">
+                            未設定
+                          </Badge>
+                        )}
+                      </HStack>
+                      <Text fontSize="xs" color="#64748B" mb="2">
+                        ゾーン更新時に NS レコード以外へ追加で NOTIFY を送信するアドレスを指定します。
+                      </Text>
+                      <Textarea
+                        mt="auto"
+                        className="mono"
+                        size="sm"
+                        rows={4}
+                        placeholder={'例:\n192.0.2.11:53\n2001:db8::11'}
+                        value={alsoNotify}
+                        onChange={(e) => setAlsoNotify(e.target.value)}
+                        disabled={!canWrite}
+                      />
+                    </Flex>
+                  </Grid>
+
+                  <Box w="full">
+                    <HStack justify="space-between" mb="1" wrap="wrap" gap="1">
                       <Text fontSize="sm" fontWeight="600">
                         TSIG-ALLOW-AXFR (AXFR を許可する TSIG 鍵名 / 1行1件)
                       </Text>
@@ -755,14 +871,14 @@ function ZoneDetailPage() {
                     <Textarea
                       className="mono"
                       size="sm"
-                      rows={2}
+                      rows={3}
                       placeholder="例: transfer-key."
                       value={masterTsigKeys}
                       onChange={(e) => setMasterTsigKeys(e.target.value)}
                       disabled={!canWrite}
                     />
                     {tsigKeys.length > 0 && (
-                      <HStack gap="1.5" mt="1.5" wrap="wrap">
+                      <HStack gap="1.5" mt="2" wrap="wrap">
                         <Text fontSize="xs" color="#64748B">
                           登録済み鍵を追加:
                         </Text>
@@ -789,33 +905,11 @@ function ZoneDetailPage() {
                       </HStack>
                     )}
                   </Box>
-
-                  <Box>
-                    <HStack justify="space-between" mb="1">
-                      <Text fontSize="sm" fontWeight="600">
-                        ALSO-NOTIFY (追加 NOTIFY 通知先 IP / IP:Port / 1行1件)
-                      </Text>
-                      {!alsoNotify.trim() && (
-                        <Badge size="xs" colorPalette="gray">
-                          未設定
-                        </Badge>
-                      )}
-                    </HStack>
-                    <Textarea
-                      className="mono"
-                      size="sm"
-                      rows={2}
-                      placeholder="例: 192.0.2.11:53"
-                      value={alsoNotify}
-                      onChange={(e) => setAlsoNotify(e.target.value)}
-                      disabled={!canWrite}
-                    />
-                  </Box>
                 </>
               )}
 
               {canWrite && (
-                <Box pt="1">
+                <Flex justify="flex-start" pt="1" w="full">
                   <Button
                     id="save-transfer-policy-btn"
                     size="sm"
@@ -827,11 +921,11 @@ function ZoneDetailPage() {
                   >
                     <Save size={14} /> 転送ポリシーを保存
                   </Button>
-                </Box>
+                </Flex>
               )}
 
-              <Box pt="4" borderTop="1px solid #E2E8F0">
-                <Text fontSize="xs" fontWeight="600" color="#64748B" mb="2">
+              <Box pt="4" borderTop="1px solid #E2E8F0" w="full">
+                <Text fontSize="xs" fontWeight="600" color="#64748B" mb="2.5">
                   PowerDNS 上の現在の全メタデータ ({metadata.length})
                 </Text>
                 {metadata.length === 0 ? (
@@ -839,14 +933,30 @@ function ZoneDetailPage() {
                     設定されているドメインメタデータはありません。
                   </Text>
                 ) : (
-                  <VStack align="stretch" gap="1.5">
-                    {metadata.map((m) => (
-                      <HStack key={m.kind} fontSize="xs" className="mono" wrap="wrap">
-                        <Badge size="xs">{m.kind}</Badge>
-                        <Text color="#334155">{m.metadata.join(', ') || '(empty)'}</Text>
-                      </HStack>
-                    ))}
-                  </VStack>
+                  <Box overflowX="auto">
+                    <Table.Root size="sm" minW="460px">
+                      <Table.Header>
+                        <Table.Row>
+                          <Table.ColumnHeader w="240px">メタデータ種別 (Kind)</Table.ColumnHeader>
+                          <Table.ColumnHeader>値</Table.ColumnHeader>
+                        </Table.Row>
+                      </Table.Header>
+                      <Table.Body>
+                        {metadata.map((m) => (
+                          <Table.Row key={m.kind}>
+                            <Table.Cell className="mono" fontSize="xs" fontWeight="600">
+                              <Badge size="xs" colorPalette="gray">
+                                {m.kind}
+                              </Badge>
+                            </Table.Cell>
+                            <Table.Cell className="mono" fontSize="xs" color="#334155" wordBreak="break-all">
+                              {m.metadata.join(', ') || '(empty)'}
+                            </Table.Cell>
+                          </Table.Row>
+                        ))}
+                      </Table.Body>
+                    </Table.Root>
+                  </Box>
                 )}
               </Box>
             </VStack>

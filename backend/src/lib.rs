@@ -170,7 +170,7 @@ pub fn build_router(state: AppState) -> Router {
             state.clone(),
             security_headers_middleware,
         ))
-        .layer(RequestBodyLimitLayer::new(2 * 1024 * 1024)) // 2 MiB max payload
+        .layer(RequestBodyLimitLayer::new(10 * 1024 * 1024)) // 10 MiB max payload (supports large zone file imports)
         .layer(cors)
         .layer(TraceLayer::new_for_http())
         .with_state(state)

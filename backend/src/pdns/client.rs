@@ -18,7 +18,7 @@ pub struct PdnsClient {
 impl PdnsClient {
     pub fn new(api_url: &str, api_key: &str, server_id: &str) -> AppResult<Self> {
         let http = Client::builder()
-            .timeout(Duration::from_secs(20))
+            .timeout(Duration::from_secs(60))
             .build()
             .map_err(|e| AppError::Internal(e.into()))?;
 
