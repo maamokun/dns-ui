@@ -514,15 +514,42 @@ async fn create_zone(
         ));
     }
 
-    let serial = 2026121701i64;
+    let mut serial = 2026121701i64;
     let ns_list = if req.nameservers.is_empty() {
         vec![format!("ns1.{}", name)]
     } else {
         req.nameservers
     };
 
-    let mut rrsets = vec![
-        RRSet {
+    let has_soa = req
+        .rrsets
+        .iter()
+        .any(|r| r.name.eq_ignore_ascii_case(&name) && r.rtype == "SOA");
+    let has_ns = req
+        .rrsets
+        .iter()
+        .any(|r| r.name.eq_ignore_ascii_case(&name) && r.rtype == "NS");
+
+    if let Some(soa_rr) = req
+        .rrsets
+        .iter()
+        .find(|r| r.name.eq_ignore_ascii_case(&name) && r.rtype == "SOA")
+    {
+        if let Some(rec) = soa_rr.records.first() {
+            if let Some(parsed_ser) = rec
+                .content
+                .split_whitespace()
+                .nth(2)
+                .and_then(|s| s.parse::<i64>().ok())
+            {
+                serial = parsed_ser;
+            }
+        }
+    }
+
+    let mut rrsets = Vec::new();
+    if !has_soa {
+        rrsets.push(RRSet {
             name: name.clone(),
             rtype: "SOA".to_string(),
             ttl: Some(3600),
@@ -535,8 +562,10 @@ async fn create_zone(
                 disabled: false,
             }],
             comments: vec![],
-        },
-        RRSet {
+        });
+    }
+    if !has_ns {
+        rrsets.push(RRSet {
             name: name.clone(),
             rtype: "NS".to_string(),
             ttl: Some(3600),
@@ -549,9 +578,12 @@ async fn create_zone(
                 })
                 .collect(),
             comments: vec![],
-        },
-    ];
-    rrsets.extend(req.rrsets);
+        });
+    }
+    for mut rr in req.rrsets {
+        rr.changetype = None;
+        rrsets.push(rr);
+    }
 
     let zone = Zone {
         id: name.clone(),

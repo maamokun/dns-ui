@@ -29,6 +29,7 @@ import {
   Save,
   Shield,
   Trash2,
+  Upload,
   Wrench,
 } from 'lucide-react';
 import {
@@ -38,10 +39,12 @@ import {
   RRSet,
   TsigKey,
   Zone,
+  ZoneBindImportResponse,
   ZoneMetadata,
 } from '../api/client';
 import { useAuth } from '../context/AuthContext';
 import { RecordEditorModal } from '../components/RecordEditorModal';
+import { ZoneFileImportModal } from '../components/ZoneFileImportModal';
 
 export const Route = createFileRoute('/zones/$zoneId')({
   component: ZoneDetailPage,
@@ -65,6 +68,7 @@ function ZoneDetailPage() {
   const [typeFilter, setTypeFilter] = useState('ALL');
   const [editorOpen, setEditorOpen] = useState(false);
   const [editingRRSet, setEditingRRSet] = useState<RRSet | null>(null);
+  const [importOpen, setImportOpen] = useState(false);
 
   // AXFR / IXFR metadata form states
   const [ixfrEnabled, setIxfrEnabled] = useState(true);
@@ -403,19 +407,29 @@ function ZoneDetailPage() {
               </HStack>
 
               {canWrite && (
-                <Button
-                  id="add-rrset-btn"
-                  size="sm"
-                  bg="#0F766E"
-                  color="white"
-                  _hover={{ bg: '#115E59' }}
-                  onClick={() => {
-                    setEditingRRSet(null);
-                    setEditorOpen(true);
-                  }}
-                >
-                  <Plus size={15} /> レコード追加
-                </Button>
+                <HStack gap="2">
+                  <Button
+                    id="zone-import-bind-btn"
+                    size="sm"
+                    variant="outline"
+                    onClick={() => setImportOpen(true)}
+                  >
+                    <Upload size={14} /> ゾーンファイル取込
+                  </Button>
+                  <Button
+                    id="add-rrset-btn"
+                    size="sm"
+                    bg="#0F766E"
+                    color="white"
+                    _hover={{ bg: '#115E59' }}
+                    onClick={() => {
+                      setEditingRRSet(null);
+                      setEditorOpen(true);
+                    }}
+                  >
+                    <Plus size={15} /> レコード追加
+                  </Button>
+                </HStack>
               )}
             </Flex>
 
@@ -751,6 +765,21 @@ function ZoneDetailPage() {
         onClose={() => setEditorOpen(false)}
         onSave={handleSaveRRSet}
       />
+
+      {selectedServerId && (
+        <ZoneFileImportModal
+          open={importOpen}
+          serverId={selectedServerId}
+          existingZoneName={zone?.name || zoneId}
+          onClose={() => setImportOpen(false)}
+          onImported={async (res: ZoneBindImportResponse) => {
+            setNotice(
+              `${res.zone.name} にゾーンファイルを取り込みました (${res.imported_rrsets} RRsets / ${res.imported_records} records)。`
+            );
+            await loadAll();
+          }}
+        />
+      )}
     </VStack>
   );
 }

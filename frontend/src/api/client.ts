@@ -308,3 +308,19 @@ export interface TransferDetailResponse {
   result: AxfrResult | IxfrResult;
   bind_zone: string | null;
 }
+
+export interface ParsedZoneFile {
+  origin: string;
+  default_ttl: number;
+  soa_serial: number | null;
+  rrsets: RRSet[];
+  record_count: number;
+  warnings: string[];
+}
+
+export interface ZoneBindImportResponse {
+  zone: Zone;
+  imported_rrsets: number;
+  imported_records: number;
+  warnings: string[];
+}

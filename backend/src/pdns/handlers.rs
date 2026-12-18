@@ -732,3 +732,260 @@ pub async fn delete_cryptokey(
 
     Ok(Json(serde_json::json!({ "ok": true })))
 }
+
+// --- BIND Zone File Parse & Import ---
+
+#[derive(Deserialize)]
+pub struct ParseBindRequest {
+    pub content: String,
+    pub zone_name: Option<String>,
+}
+
+pub async fn parse_bind_preview(
+    _auth: AuthenticatedUser,
+    Json(req): Json<ParseBindRequest>,
+) -> AppResult<Json<crate::pdns::zonefile::ParsedZoneFile>> {
+    let parsed = crate::pdns::zonefile::parse_bind_zone_file(
+        &req.content,
+        req.zone_name.as_deref().filter(|s| !s.trim().is_empty()),
+    )?;
+    Ok(Json(parsed))
+}
+
+#[derive(Deserialize)]
+pub struct CreateZoneFromBindRequest {
+    pub content: String,
+    pub zone_name: Option<String>,
+    pub kind: Option<String>,
+    pub soa_edit_api: Option<String>,
+    pub account: Option<String>,
+}
+
+#[derive(serde::Serialize)]
+pub struct ZoneBindImportResponse {
+    pub zone: Zone,
+    pub imported_rrsets: usize,
+    pub imported_records: usize,
+    pub warnings: Vec<String>,
+}
+
+/// Parses a BIND master zone file and creates a new zone with all imported RRsets on PowerDNS.
+pub async fn create_zone_from_bind(
+    State(state): State<AppState>,
+    auth: AuthenticatedUser,
+    Path(server_id): Path<String>,
+    Json(req): Json<CreateZoneFromBindRequest>,
+) -> AppResult<Json<ZoneBindImportResponse>> {
+    auth.require_role_at_least("operator")?;
+
+    let parsed = crate::pdns::zonefile::parse_bind_zone_file(
+        &req.content,
+        req.zone_name.as_deref().filter(|s| !s.trim().is_empty()),
+    )?;
+
+    let zone_name = parsed.origin.clone();
+    let kind = req
+        .kind
+        .as_deref()
+        .filter(|k| matches!(*k, "Master" | "Native"))
+        .unwrap_or("Master")
+        .to_string();
+
+    // Ensure all RRsets belong to the target zone
+    let zone_lower = zone_name.to_ascii_lowercase();
+    let mut valid_rrsets = Vec::new();
+    let mut warnings = parsed.warnings;
+
+    for rr in parsed.rrsets {
+        let rr_lower = rr.name.to_ascii_lowercase();
+        if rr_lower == zone_lower || rr_lower.ends_with(&format!(".{}", zone_lower)) {
+            valid_rrsets.push(rr);
+        } else {
+            warnings.push(format!(
+                "Skipped out-of-zone record '{}' ({}) for zone '{}'.",
+                rr.name, rr.rtype, zone_name
+            ));
+        }
+    }
+
+    if valid_rrsets.is_empty() {
+        return Err(AppError::BadRequest(format!(
+            "No records in the zone file belong to zone '{}'.",
+            zone_name
+        )));
+    }
+
+    // PowerDNS API v1 rule: if NS records are included in rrsets, nameservers must be empty []
+    let has_apex_ns = valid_rrsets
+        .iter()
+        .any(|r| r.name.eq_ignore_ascii_case(&zone_name) && r.rtype == "NS");
+    let nameservers = if has_apex_ns {
+        vec![]
+    } else {
+        vec![format!("ns1.{}", zone_name)]
+    };
+
+    let imported_rrsets = valid_rrsets.len();
+    let imported_records: usize = valid_rrsets.iter().map(|r| r.records.len()).sum();
+
+    let create_req = CreateZoneRequest {
+        name: zone_name.clone(),
+        kind: kind.clone(),
+        masters: vec![],
+        nameservers,
+        soa_edit_api: req.soa_edit_api.or_else(|| Some("DEFAULT".to_string())),
+        account: req.account.filter(|a| !a.trim().is_empty()),
+        dnssec: None,
+        api_rectify: Some(true),
+        rrsets: valid_rrsets,
+    };
+
+    let (_, client) = resolve_pdns_client(&state, &server_id).await?;
+    let created = client.create_zone(&create_req).await?;
+
+    audit::record_event(
+        &state.pool,
+        Some(&auth.user.id),
+        Some(&auth.user.username),
+        "zone_bind_created",
+        "success",
+        &auth.ip_address,
+        &auth.user_agent,
+        Some(&created.name),
+        Some(serde_json::json!({
+            "server_id": server_id,
+            "kind": kind,
+            "rrsets": imported_rrsets,
+            "records": imported_records
+        })),
+    )
+    .await;
+
+    Ok(Json(ZoneBindImportResponse {
+        zone: created,
+        imported_rrsets,
+        imported_records,
+        warnings,
+    }))
+}
+
+#[derive(Deserialize)]
+pub struct ImportBindIntoZoneRequest {
+    pub content: String,
+    /// "merge" (default: upsert matching RRsets) or "replace" (remove existing non-SOA RRsets not in file)
+    pub mode: Option<String>,
+    pub include_soa: Option<bool>,
+}
+
+/// Imports records from a BIND zone file into an existing PowerDNS zone.
+pub async fn import_bind_into_zone(
+    State(state): State<AppState>,
+    auth: AuthenticatedUser,
+    Path((server_id, zone_id)): Path<(String, String)>,
+    Json(req): Json<ImportBindIntoZoneRequest>,
+) -> AppResult<Json<ZoneBindImportResponse>> {
+    auth.require_role_at_least("operator")?;
+
+    let mode = req.mode.as_deref().unwrap_or("merge");
+    if !matches!(mode, "merge" | "replace") {
+        return Err(AppError::BadRequest(
+            "mode must be 'merge' or 'replace'.".to_string(),
+        ));
+    }
+
+    // Destructive full-zone replacement requires recent OWASP re-authentication
+    if mode == "replace" {
+        auth.require_recent_reauth(state.config.reauth_window_secs)?;
+    }
+
+    let (_, client) = resolve_pdns_client(&state, &server_id).await?;
+    let existing_zone = client.get_zone(&zone_id).await?;
+    let canonical_zone = existing_zone.name.clone();
+
+    let parsed = crate::pdns::zonefile::parse_bind_zone_file(&req.content, Some(&canonical_zone))?;
+    let include_soa = req.include_soa.unwrap_or(false);
+
+    let zone_lower = canonical_zone.to_ascii_lowercase();
+    let mut warnings = parsed.warnings;
+    let mut patch_rrsets: Vec<RRSet> = Vec::new();
+    let mut imported_keys = std::collections::HashSet::new();
+
+    for mut rr in parsed.rrsets {
+        let rr_lower = rr.name.to_ascii_lowercase();
+        if rr_lower != zone_lower && !rr_lower.ends_with(&format!(".{}", zone_lower)) {
+            warnings.push(format!(
+                "Skipped out-of-zone record '{}' ({}) for zone '{}'.",
+                rr.name, rr.rtype, canonical_zone
+            ));
+            continue;
+        }
+        if rr.rtype == "SOA" && !include_soa {
+            continue;
+        }
+        rr.changetype = Some("REPLACE".to_string());
+        imported_keys.insert((rr_lower, rr.rtype.to_ascii_uppercase()));
+        patch_rrsets.push(rr);
+    }
+
+    let imported_rrsets = patch_rrsets.len();
+    let imported_records: usize = patch_rrsets.iter().map(|r| r.records.len()).sum();
+
+    if mode == "replace" {
+        for cur in &existing_zone.rrsets {
+            if cur.rtype == "SOA" {
+                continue;
+            }
+            let key = (
+                cur.name.to_ascii_lowercase(),
+                cur.rtype.to_ascii_uppercase(),
+            );
+            if !imported_keys.contains(&key) {
+                patch_rrsets.push(RRSet {
+                    name: cur.name.clone(),
+                    rtype: cur.rtype.clone(),
+                    ttl: None,
+                    changetype: Some("DELETE".to_string()),
+                    records: vec![],
+                    comments: vec![],
+                });
+            }
+        }
+    }
+
+    if patch_rrsets.is_empty() {
+        return Err(AppError::BadRequest(
+            "No applicable records were found to import for this zone.".to_string(),
+        ));
+    }
+
+    client
+        .patch_zone(&zone_id, &ZonePatchRequest { rrsets: patch_rrsets })
+        .await?;
+
+    let updated = client.get_zone(&zone_id).await?;
+
+    audit::record_event(
+        &state.pool,
+        Some(&auth.user.id),
+        Some(&auth.user.username),
+        "zone_bind_imported",
+        "success",
+        &auth.ip_address,
+        &auth.user_agent,
+        Some(&canonical_zone),
+        Some(serde_json::json!({
+            "server_id": server_id,
+            "mode": mode,
+            "rrsets": imported_rrsets,
+            "records": imported_records
+        })),
+    )
+    .await;
+
+    Ok(Json(ZoneBindImportResponse {
+        zone: updated,
+        imported_rrsets,
+        imported_records,
+        warnings,
+    }))
+}

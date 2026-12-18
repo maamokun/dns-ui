@@ -88,12 +88,24 @@ pub fn build_router(state: AppState) -> Router {
         .route("/servers/{server_id}/search", get(pdns::handlers::search_server))
         .route("/servers/{server_id}/cache/flush", put(pdns::handlers::flush_cache))
         .route(
+            "/zones/parse-bind",
+            post(pdns::handlers::parse_bind_preview),
+        )
+        .route(
             "/servers/{server_id}/zones",
             get(pdns::handlers::list_zones).post(pdns::handlers::create_zone),
         )
         .route(
+            "/servers/{server_id}/zones/import-bind",
+            post(pdns::handlers::create_zone_from_bind),
+        )
+        .route(
             "/servers/{server_id}/zones/{zone_id}",
             get(pdns::handlers::get_zone).delete(pdns::handlers::delete_zone),
+        )
+        .route(
+            "/servers/{server_id}/zones/{zone_id}/import-bind",
+            post(pdns::handlers::import_bind_into_zone),
         )
         .route(
             "/servers/{server_id}/zones/{zone_id}/rrsets",

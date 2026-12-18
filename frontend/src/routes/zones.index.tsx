@@ -15,10 +15,11 @@ import {
   Text,
   VStack,
 } from '@chakra-ui/react';
-import { Bell, Download, Plus, RefreshCw, Trash2 } from 'lucide-react';
-import { apiFetch, ApiError, Zone } from '../api/client';
+import { Bell, Download, Plus, RefreshCw, Trash2, Upload } from 'lucide-react';
+import { apiFetch, ApiError, Zone, ZoneBindImportResponse } from '../api/client';
 import { useAuth } from '../context/AuthContext';
 import { CreateZoneModal } from '../components/CreateZoneModal';
+import { ZoneFileImportModal } from '../components/ZoneFileImportModal';
 
 export const Route = createFileRoute('/zones/')({
   component: ZonesPage,
@@ -31,6 +32,7 @@ function ZonesPage() {
   const [filter, setFilter] = useState('');
   const [kindFilter, setKindFilter] = useState('ALL');
   const [createOpen, setCreateOpen] = useState(false);
+  const [importOpen, setImportOpen] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [notice, setNotice] = useState<string | null>(null);
 
@@ -139,16 +141,26 @@ function ZonesPage() {
             <RefreshCw size={14} /> 更新
           </Button>
           {canWrite && selectedServerId && (
-            <Button
-              id="create-zone-btn"
-              size="sm"
-              bg="#0F766E"
-              color="white"
-              _hover={{ bg: '#115E59' }}
-              onClick={() => setCreateOpen(true)}
-            >
-              <Plus size={14} /> 新規ゾーン作成
-            </Button>
+            <>
+              <Button
+                id="import-zonefile-btn"
+                size="sm"
+                variant="outline"
+                onClick={() => setImportOpen(true)}
+              >
+                <Upload size={14} /> ゾーンファイル読込
+              </Button>
+              <Button
+                id="create-zone-btn"
+                size="sm"
+                bg="#0F766E"
+                color="white"
+                _hover={{ bg: '#115E59' }}
+                onClick={() => setCreateOpen(true)}
+              >
+                <Plus size={14} /> 新規ゾーン作成
+              </Button>
+            </>
           )}
         </HStack>
       </Flex>
@@ -306,6 +318,20 @@ function ZonesPage() {
         onClose={() => setCreateOpen(false)}
         onCreate={handleCreateZone}
       />
+
+      {selectedServerId && (
+        <ZoneFileImportModal
+          open={importOpen}
+          serverId={selectedServerId}
+          onClose={() => setImportOpen(false)}
+          onImported={async (res: ZoneBindImportResponse) => {
+            setNotice(
+              `ゾーン ${res.zone.name} をインポートしました (${res.imported_rrsets} RRsets / ${res.imported_records} records)。`
+            );
+            await loadZones();
+          }}
+        />
+      )}
     </VStack>
   );
 }
