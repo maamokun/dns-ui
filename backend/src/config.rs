@@ -22,9 +22,7 @@ impl AppConfig {
             .map(|v| matches!(v.to_lowercase().as_str(), "1" | "true" | "yes"))
             .unwrap_or(false);
 
-        let key_hex = env::var("ENCRYPTION_KEY").unwrap_or_else(|_| {
-            "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef".to_string()
-        });
+        let key_hex = env::var("ENCRYPTION_KEY").unwrap_or_default();
         let encryption_key = decode_hex_key(&key_hex)?;
 
         let session_idle_timeout_secs = env::var("SESSION_IDLE_TIMEOUT_SECS")
@@ -70,8 +68,19 @@ impl AppConfig {
     }
 }
 
+/// The key that used to ship as a default and in `.env.example`; it is public, so refuse it.
+const PUBLIC_EXAMPLE_KEY: &str = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef";
+
 fn decode_hex_key(hex: &str) -> anyhow::Result<[u8; 32]> {
     let trimmed = hex.trim();
+    if trimmed.is_empty() {
+        anyhow::bail!("ENCRYPTION_KEY is not set. Generate one with: openssl rand -hex 32");
+    }
+    if trimmed.eq_ignore_ascii_case(PUBLIC_EXAMPLE_KEY) {
+        anyhow::bail!(
+            "ENCRYPTION_KEY is the public example value. Generate a new one with: openssl rand -hex 32"
+        );
+    }
     if trimmed.len() != 64 {
         anyhow::bail!("ENCRYPTION_KEY must be 64 hex characters (32 bytes)");
     }
@@ -81,4 +90,17 @@ fn decode_hex_key(hex: &str) -> anyhow::Result<[u8; 32]> {
             .map_err(|_| anyhow::anyhow!("ENCRYPTION_KEY contains invalid hex characters"))?;
     }
     Ok(out)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn test_encryption_key_rejects_missing_and_public_example() {
+        assert!(decode_hex_key("").is_err());
+        assert!(decode_hex_key(PUBLIC_EXAMPLE_KEY).is_err());
+        assert!(decode_hex_key(&PUBLIC_EXAMPLE_KEY.to_uppercase()).is_err());
+        assert_eq!(decode_hex_key(&"ab".repeat(32)).unwrap(), [0xab; 32]);
+    }
 }
