@@ -1,6 +1,6 @@
 use axum::{
     extract::{Path, State},
-    http::{header, HeaderMap, HeaderValue},
+    http::{HeaderMap, HeaderValue},
     response::IntoResponse,
     Json,
 };
@@ -12,7 +12,7 @@ use uuid::Uuid;
 use crate::{
     audit,
     auth::{
-        middleware::AuthenticatedUser,
+        middleware::{AuthenticatedUser, ClientMeta},
         password::{
             dummy_hash, hash_password_async, validate_new_password, verify_password_async,
         },
@@ -30,22 +30,6 @@ use crate::{
 
 const LOCKOUT_THRESHOLD: i64 = 5;
 const LOCKOUT_WINDOW_SECS: i64 = 900; // 15 minutes observation window
-
-fn extract_ip_ua(headers: &HeaderMap) -> (String, String) {
-    let ip = headers
-        .get("x-forwarded-for")
-        .and_then(|v| v.to_str().ok())
-        .and_then(|v| v.split(',').next())
-        .map(|s| s.trim().to_string())
-        .filter(|s| !s.is_empty())
-        .unwrap_or_else(|| "127.0.0.1".to_string());
-    let ua = headers
-        .get(header::USER_AGENT)
-        .and_then(|v| v.to_str().ok())
-        .map(|s| s.chars().take(256).collect())
-        .unwrap_or_else(|| "unknown".to_string());
-    (ip, ua)
-}
 
 #[derive(Serialize)]
 pub struct AuthStatusResponse {
@@ -99,12 +83,11 @@ pub struct MeResponse {
 /// One-time initial administrator creation when the database has no users.
 pub async fn setup_initial_admin(
     State(state): State<AppState>,
-    headers: HeaderMap,
+    ClientMeta { ip, ua }: ClientMeta,
     jar: CookieJar,
     Json(req): Json<SetupRequest>,
 ) -> AppResult<impl IntoResponse> {
-    let (ip, ua) = extract_ip_ua(&headers);
-    let count = sqlx::query_scalar!("SELECT COUNT(*) as count FROM users")
+        let count = sqlx::query_scalar!("SELECT COUNT(*) as count FROM users")
         .fetch_one(&state.pool)
         .await?;
     if count > 0 {
@@ -216,12 +199,11 @@ pub enum LoginResponse {
 /// - Generates brand-new CSPRNG session ID on login (session fixation mitigation)
 pub async fn login(
     State(state): State<AppState>,
-    headers: HeaderMap,
+    ClientMeta { ip, ua }: ClientMeta,
     jar: CookieJar,
     Json(req): Json<LoginRequest>,
 ) -> AppResult<impl IntoResponse> {
-    let (ip, ua) = extract_ip_ua(&headers);
-
+    
     if !state
         .rate_limiter
         .check_and_record(&format!("login:{}", ip), 20, 60)
@@ -491,12 +473,11 @@ pub struct MfaVerifyRequest {
 
 pub async fn verify_mfa_login(
     State(state): State<AppState>,
-    headers: HeaderMap,
+    ClientMeta { ip, ua }: ClientMeta,
     jar: CookieJar,
     Json(req): Json<MfaVerifyRequest>,
 ) -> AppResult<impl IntoResponse> {
-    let (ip, ua) = extract_ip_ua(&headers);
-    if !state
+        if !state
         .rate_limiter
         .check_and_record(&format!("mfa:{}", ip), 15, 60)
         .await

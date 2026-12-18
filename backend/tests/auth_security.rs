@@ -1,0 +1,86 @@
+//! Regression tests for authentication and session hardening.
+
+use axum::{
+    body::Body,
+    extract::ConnectInfo,
+    http::{header, Request, StatusCode},
+    Router,
+};
+use pdns_web_backend::{
+    auth::middleware::IpRateLimiter, build_router, config::AppConfig, db, AppState,
+};
+use serde_json::json;
+use std::{net::SocketAddr, sync::Arc};
+use tower::ServiceExt;
+
+async fn setup_app(tweak: impl FnOnce(&mut AppConfig)) -> (Router, AppState) {
+    let pool = db::init_pool("sqlite::memory:").await.unwrap();
+    let mut config = AppConfig {
+        database_url: "sqlite::memory:".to_string(),
+        bind_addr: "127.0.0.1:0".to_string(),
+        cookie_secure: false,
+        encryption_key: [0x42; 32],
+        session_idle_timeout_secs: 1800,
+        session_absolute_timeout_secs: 28800,
+        session_renewal_interval_secs: 900,
+        reauth_window_secs: 300,
+        allowed_origin: "http://localhost:5173".to_string(),
+        trusted_proxies: vec![],
+    };
+    tweak(&mut config);
+    let state = AppState {
+        pool,
+        config: Arc::new(config),
+        rate_limiter: IpRateLimiter::default(),
+    };
+    (build_router(state.clone()), state)
+}
+
+fn post_json(uri: &str) -> axum::http::request::Builder {
+    Request::post(uri).header(header::CONTENT_TYPE, "application/json")
+}
+
+async fn send(app: &Router, req: Request<Body>) -> axum::response::Response {
+    app.clone().oneshot(req).await.unwrap()
+}
+
+async fn login_audit_ip(state: &AppState) -> String {
+    sqlx::query_scalar("SELECT ip_address FROM audit_logs WHERE event_type = 'login_failed' ORDER BY created_at DESC LIMIT 1")
+        .fetch_one(&state.pool)
+        .await
+        .unwrap()
+}
+
+fn login_from(peer: &str, forwarded_for: &str) -> Request<Body> {
+    let peer: SocketAddr = peer.parse().unwrap();
+    post_json("/api/auth/login")
+        .header("x-forwarded-for", forwarded_for)
+        .extension(ConnectInfo(peer))
+        .body(Body::from(
+            json!({ "username": "nobody", "password": "wrong-password-12345" }).to_string(),
+        ))
+        .unwrap()
+}
+
+// A4: a client that talks to the backend directly cannot choose its own IP via X-Forwarded-For.
+#[tokio::test]
+async fn test_client_ip_ignores_forwarded_for_from_untrusted_peer() {
+    let (app, state) = setup_app(|_| {}).await;
+    let resp = send(&app, login_from("203.0.113.9:40000", "1.2.3.4")).await;
+    assert_eq!(resp.status(), StatusCode::UNAUTHORIZED);
+    assert_eq!(login_audit_ip(&state).await, "203.0.113.9");
+}
+
+// A4: behind a trusted proxy, the client is the rightmost hop that is not a trusted proxy.
+#[tokio::test]
+async fn test_client_ip_from_trusted_proxy_uses_rightmost_untrusted_hop() {
+    let (app, state) =
+        setup_app(|c| c.trusted_proxies = vec!["10.0.0.0/8".parse().unwrap()]).await;
+    let resp = send(
+        &app,
+        login_from("10.0.0.5:40000", "6.6.6.6, 198.51.100.7, 10.0.0.9"),
+    )
+    .await;
+    assert_eq!(resp.status(), StatusCode::UNAUTHORIZED);
+    assert_eq!(login_audit_ip(&state).await, "198.51.100.7");
+}

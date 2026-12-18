@@ -1,13 +1,15 @@
 use axum::{
-    extract::{FromRequestParts, Request, State},
+    extract::{ConnectInfo, FromRequestParts, Request, State},
     http::{header, request::Parts, HeaderValue, Method},
     middleware::Next,
     response::Response,
 };
 use axum_extra::extract::CookieJar;
 use chrono::{Duration, Utc};
+use ipnet::IpNet;
 use std::{
     collections::HashMap,
+    net::{IpAddr, SocketAddr},
     sync::Arc,
     time::{Duration as StdDuration, Instant},
 };
@@ -70,21 +72,44 @@ impl AuthenticatedUser {
     }
 }
 
-pub fn extract_client_meta(parts: &Parts) -> (String, String) {
-    let ip = parts
+/// Client IP is the socket peer. `X-Forwarded-For` is honoured only when the peer is a
+/// configured trusted proxy; the client is then the rightmost entry that is not itself a
+/// trusted proxy, since entries to its left are whatever the client chose to send.
+fn client_ip(parts: &Parts, trusted_proxies: &[IpNet]) -> String {
+    let Some(peer) = parts
+        .extensions
+        .get::<ConnectInfo<SocketAddr>>()
+        .map(|ci| ci.0.ip())
+    else {
+        return "unknown".to_string();
+    };
+    let is_trusted = |ip: &IpAddr| trusted_proxies.iter().any(|net| net.contains(ip));
+    if !is_trusted(&peer) {
+        return peer.to_string();
+    }
+
+    let forwarded = parts
         .headers
-        .get("x-forwarded-for")
-        .and_then(|v| v.to_str().ok())
-        .and_then(|v| v.split(',').next())
-        .map(|s| s.trim().to_string())
-        .filter(|s| !s.is_empty())
-        .or_else(|| {
-            parts
-                .extensions
-                .get::<axum::extract::ConnectInfo<std::net::SocketAddr>>()
-                .map(|ci| ci.0.ip().to_string())
-        })
-        .unwrap_or_else(|| "127.0.0.1".to_string());
+        .get_all("x-forwarded-for")
+        .iter()
+        .filter_map(|v| v.to_str().ok())
+        .collect::<Vec<_>>()
+        .join(",");
+    let mut client = peer;
+    for hop in forwarded.rsplit(',') {
+        let Ok(hop) = hop.trim().parse::<IpAddr>() else {
+            break;
+        };
+        client = hop;
+        if !is_trusted(&hop) {
+            break;
+        }
+    }
+    client.to_string()
+}
+
+pub fn extract_client_meta(parts: &Parts, trusted_proxies: &[IpNet]) -> (String, String) {
+    let ip = client_ip(parts, trusted_proxies);
 
     let ua = parts
         .headers
@@ -96,6 +121,24 @@ pub fn extract_client_meta(parts: &Parts) -> (String, String) {
     (ip, ua)
 }
 
+/// Client IP and User-Agent for handlers that run before a session exists.
+pub struct ClientMeta {
+    pub ip: String,
+    pub ua: String,
+}
+
+impl FromRequestParts<AppState> for ClientMeta {
+    type Rejection = std::convert::Infallible;
+
+    async fn from_request_parts(
+        parts: &mut Parts,
+        state: &AppState,
+    ) -> Result<Self, Self::Rejection> {
+        let (ip, ua) = extract_client_meta(parts, &state.config.trusted_proxies);
+        Ok(ClientMeta { ip, ua })
+    }
+}
+
 impl FromRequestParts<AppState> for AuthenticatedUser {
     type Rejection = AppError;
 
@@ -104,7 +147,7 @@ impl FromRequestParts<AppState> for AuthenticatedUser {
         state: &AppState,
     ) -> Result<Self, Self::Rejection> {
         let jar = CookieJar::from_headers(&parts.headers);
-        let (ip_address, user_agent) = extract_client_meta(parts);
+        let (ip_address, user_agent) = extract_client_meta(parts, &state.config.trusted_proxies);
 
         let cookie_name = state.config.session_cookie_name();
         let raw_token = jar
@@ -295,6 +338,16 @@ impl IpRateLimiter {
         entry.push(now);
         true
     }
+
+    /// Drops buckets with no request newer than `max_window`, so the map does not grow with
+    /// every address ever seen.
+    pub async fn prune(&self, max_window: StdDuration) {
+        let cutoff = Instant::now() - max_window;
+        self.buckets
+            .lock()
+            .await
+            .retain(|_, hits| hits.last().is_some_and(|t| *t > cutoff));
+    }
 }
 
 /// Applies OWASP security headers and strict anti-caching headers on all `/api/*` responses,
@@ -338,4 +391,19 @@ pub async fn security_headers_middleware(
     }
 
     response
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[tokio::test]
+    async fn test_rate_limiter_prune_evicts_stale_buckets() {
+        let limiter = IpRateLimiter::default();
+        assert!(limiter.check_and_record("login:198.51.100.1", 20, 60).await);
+        limiter.prune(StdDuration::from_secs(60)).await;
+        assert_eq!(limiter.buckets.lock().await.len(), 1);
+        limiter.prune(StdDuration::ZERO).await;
+        assert!(limiter.buckets.lock().await.is_empty());
+    }
 }
