@@ -7,7 +7,7 @@ use axum::{
 };
 use base64::{engine::general_purpose::STANDARD, Engine as _};
 use chrono::Utc;
-use hmac::{Hmac, Mac};
+use hmac::{Hmac, KeyInit, Mac};
 use pdns_web_backend::{
     dns_transfer::wire::{
         decode_dns_name, encode_canonical_name, encode_dns_name, CLASS_ANY, CLASS_IN, QTYPE_A,
@@ -16,7 +16,7 @@ use pdns_web_backend::{
     },
     pdns::models::*,
 };
-use rand::{rngs::OsRng, RngCore};
+use rand::{rngs::SysRng, TryRng};
 use serde::Deserialize;
 use sha1::Sha1;
 use sha2::{Sha256, Sha384, Sha512};
@@ -971,7 +971,9 @@ async fn create_tsigkey(
     };
     let secret = req.key.filter(|k| !k.trim().is_empty()).unwrap_or_else(|| {
         let mut bytes = [0u8; 32];
-        OsRng.fill_bytes(&mut bytes);
+        SysRng
+            .try_fill_bytes(&mut bytes)
+            .expect("OS CSPRNG must succeed");
         STANDARD.encode(bytes)
     });
     let item = TsigKey {

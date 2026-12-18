@@ -1,7 +1,7 @@
 use chrono::Utc;
 use data_encoding::BASE32_NOPAD;
-use hmac::{Hmac, Mac};
-use rand::{rngs::OsRng, RngCore};
+use hmac::{Hmac, KeyInit, Mac};
+use rand::{rngs::SysRng, TryRng};
 use sha1::Sha1;
 use subtle::ConstantTimeEq;
 
@@ -13,7 +13,9 @@ const TOTP_DIGITS: u32 = 6;
 /// Generates a 160-bit CSPRNG Base32-encoded TOTP secret (RFC 6238 / RFC 4226).
 pub fn generate_secret() -> String {
     let mut bytes = [0u8; 20];
-    OsRng.fill_bytes(&mut bytes);
+    SysRng
+        .try_fill_bytes(&mut bytes)
+        .expect("OS CSPRNG must succeed");
     BASE32_NOPAD.encode(&bytes)
 }
 

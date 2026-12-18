@@ -1,5 +1,5 @@
 use argon2::{
-    password_hash::{rand_core::OsRng, PasswordHash, PasswordHasher, PasswordVerifier, SaltString},
+    password_hash::{phc::PasswordHash, PasswordHasher, PasswordVerifier},
     Algorithm, Argon2, Params, Version,
 };
 use std::sync::OnceLock;
@@ -142,9 +142,8 @@ pub fn hash_password(password: &str) -> anyhow::Result<String> {
     if password.chars().count() > MAX_PASSWORD_LEN {
         anyhow::bail!("password exceeds maximum allowed length");
     }
-    let salt = SaltString::generate(&mut OsRng);
     let hash = argon2_instance()
-        .hash_password(password.as_bytes(), &salt)
+        .hash_password(password.as_bytes())
         .map_err(|e| anyhow::anyhow!("Argon2id hashing error: {}", e))?
         .to_string();
     Ok(hash)

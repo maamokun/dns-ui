@@ -1,7 +1,6 @@
 use base64::{engine::general_purpose::STANDARD, Engine as _};
 use chrono::Utc;
-use hmac::{Hmac, Mac};
-use rand::Rng;
+use hmac::{Hmac, KeyInit, Mac};
 use serde::{Deserialize, Serialize};
 use sha1::Sha1;
 use sha2::{Sha256, Sha384, Sha512};
@@ -717,7 +716,7 @@ fn verify_tsig_response(
 }
 
 fn build_axfr_query(zone: &str) -> AppResult<Vec<u8>> {
-    let txid: u16 = rand::thread_rng().gen();
+    let txid: u16 = rand::random();
     let mut msg = Vec::with_capacity(64);
     msg.extend_from_slice(&txid.to_be_bytes());
     msg.extend_from_slice(&0x0000u16.to_be_bytes()); // standard query
@@ -733,7 +732,7 @@ fn build_axfr_query(zone: &str) -> AppResult<Vec<u8>> {
 
 /// Builds an RFC 1995 IXFR query with the client's current SOA serial in the Authority section (NSCOUNT=1).
 fn build_ixfr_query(zone: &str, client_serial: u32) -> AppResult<Vec<u8>> {
-    let txid: u16 = rand::thread_rng().gen();
+    let txid: u16 = rand::random();
     let qname = encode_dns_name(zone)?;
     let mut msg = Vec::with_capacity(96);
     msg.extend_from_slice(&txid.to_be_bytes());

@@ -1,7 +1,7 @@
 use axum_extra::extract::cookie::{Cookie, SameSite};
 use base64::{engine::general_purpose::URL_SAFE_NO_PAD, Engine as _};
 use chrono::{DateTime, Duration, Utc};
-use rand::{rngs::OsRng, RngCore};
+use rand::{rngs::SysRng, TryRng};
 use serde::Serialize;
 use sha2::{Digest, Sha256};
 use sqlx::SqlitePool;
@@ -13,7 +13,9 @@ use crate::{config::AppConfig, error::AppResult};
 /// Exceeds OWASP Session Management Cheat Sheet minimum (>= 64 bits entropy, >= 128 bits recommended).
 pub fn generate_opaque_token() -> String {
     let mut bytes = [0u8; 32];
-    OsRng.fill_bytes(&mut bytes);
+    SysRng
+        .try_fill_bytes(&mut bytes)
+        .expect("OS CSPRNG must succeed");
     URL_SAFE_NO_PAD.encode(bytes)
 }
 
