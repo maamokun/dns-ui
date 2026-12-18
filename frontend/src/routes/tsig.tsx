@@ -1,7 +1,8 @@
-import React, { useCallback, useEffect, useState } from 'react';
+import React, { useEffect, useState } from 'react';
 import { createFileRoute } from '@tanstack/react-router';
+import { toast } from 'sonner';
+import useSWR from 'swr';
 import {
-  Alert,
   Badge,
   Box,
   Button,
@@ -24,13 +25,14 @@ import {
   EyeOff,
   KeyRound,
   Plus,
-  RefreshCw,
   Sparkles,
   Trash2,
   X,
 } from 'lucide-react';
 import { apiFetch, ApiError, TsigKey } from '../api/client';
 import { useAuth } from '../context/AuthContext';
+import { toastOnError } from '../api/swr';
+import { RefreshButton } from '../components/RefreshButton';
 
 export const Route = createFileRoute('/tsig')({
   component: TsigPage,
@@ -56,10 +58,12 @@ function generateRandomBase64Secret(algorithm: string): string {
 
 function TsigPage() {
   const { selectedServerId, session } = useAuth();
-  const [keys, setKeys] = useState<TsigKey[]>([]);
-  const [loading, setLoading] = useState(false);
-  const [error, setError] = useState<string | null>(null);
-  const [notice, setNotice] = useState<string | null>(null);
+  const keysQ = useSWR<TsigKey[]>(
+    selectedServerId ? `/servers/${selectedServerId}/tsigkeys` : null,
+    toastOnError('TSIG 鍵の取得に失敗しました。', 'load-tsig')
+  );
+  const keys = keysQ.data ?? [];
+  const loadKeys = () => keysQ.mutate();
 
   const [name, setName] = useState('');
   const [algorithm, setAlgorithm] = useState('hmac-sha256');
@@ -85,33 +89,16 @@ function TsigPage() {
     }, 2000);
   };
 
-  const loadKeys = useCallback(async () => {
-    if (!selectedServerId) return;
-    setLoading(true);
-    setError(null);
-    try {
-      const list = await apiFetch<TsigKey[]>(`/servers/${selectedServerId}/tsigkeys`);
-      setKeys(list);
-    } catch (err) {
-      setError(err instanceof ApiError ? err.message : 'TSIG 鍵の取得に失敗しました。');
-    } finally {
-      setLoading(false);
-    }
-  }, [selectedServerId]);
-
   useEffect(() => {
     setCreatedKey(null);
     setRevealedSecrets({});
     setVisibleKeys({});
-    void loadKeys();
-  }, [loadKeys]);
+  }, [selectedServerId]);
 
   const handleCreate = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!name.trim()) return;
     setCreating(true);
-    setError(null);
-    setNotice(null);
     try {
       const created = await apiFetch<TsigKey>(`/servers/${selectedServerId}/tsigkeys`, {
         method: 'POST',
@@ -127,12 +114,12 @@ function TsigPage() {
         setRevealedSecrets((prev) => ({ ...prev, [keyId]: created.key! }));
         setVisibleKeys((prev) => ({ ...prev, [keyId]: true }));
       }
-      setNotice(`TSIG 鍵 ${created.name} を作成しました。下のシークレット鍵を控えてください。`);
+      toast.success(`TSIG 鍵 ${created.name} を作成しました。下のシークレット鍵を控えてください。`);
       setName('');
       setSecret('');
       await loadKeys();
     } catch (err) {
-      setError(err instanceof ApiError ? err.message : 'TSIG 鍵の作成に失敗しました。');
+      toast.error(err instanceof ApiError ? err.message : 'TSIG 鍵の作成に失敗しました。');
     } finally {
       setCreating(false);
     }
@@ -154,7 +141,6 @@ function TsigPage() {
 
     if (!selectedServerId) return;
     setRevealingKeyId(keyId);
-    setError(null);
     try {
       const detail = await apiFetch<TsigKey>(
         `/servers/${selectedServerId}/tsigkeys/${encodeURIComponent(keyId)}`
@@ -163,10 +149,10 @@ function TsigPage() {
         setRevealedSecrets((prev) => ({ ...prev, [keyId]: detail.key! }));
         setVisibleKeys((prev) => ({ ...prev, [keyId]: true }));
       } else {
-        setError(`TSIG 鍵 ${k.name} のシークレットは PowerDNS API から取得できませんでした。`);
+        toast.error(`TSIG 鍵 ${k.name} のシークレットは PowerDNS API から取得できませんでした。`);
       }
     } catch (err) {
-      setError(err instanceof ApiError ? err.message : 'TSIG 鍵のシークレット取得に失敗しました。');
+      toast.error(err instanceof ApiError ? err.message : 'TSIG 鍵のシークレット取得に失敗しました。');
     } finally {
       setRevealingKeyId(null);
     }
@@ -175,8 +161,6 @@ function TsigPage() {
   const handleDelete = async (k: TsigKey) => {
     const keyId = k.id || k.name;
     if (!window.confirm(`TSIG 鍵 ${k.name} を削除しますか？`)) return;
-    setError(null);
-    setNotice(null);
     try {
       await apiFetch(`/servers/${selectedServerId}/tsigkeys/${encodeURIComponent(keyId)}`, {
         method: 'DELETE',
@@ -184,10 +168,10 @@ function TsigPage() {
       if (createdKey && (createdKey.id || createdKey.name) === keyId) {
         setCreatedKey(null);
       }
-      setNotice(`TSIG 鍵 ${k.name} を削除しました。`);
+      toast.success(`TSIG 鍵 ${k.name} を削除しました。`);
       await loadKeys();
     } catch (err) {
-      setError(err instanceof ApiError ? err.message : 'TSIG 鍵の削除に失敗しました。');
+      toast.error(err instanceof ApiError ? err.message : 'TSIG 鍵の削除に失敗しました。');
     }
   };
 
@@ -195,41 +179,28 @@ function TsigPage() {
     <VStack align="stretch" gap="7" w="full" minW="0">
       <Flex justify="space-between" align={{ base: 'stretch', sm: 'flex-end' }} direction={{ base: 'column', sm: 'row' }} gap="3" minW="0">
         <Box minW="0">
-          <Heading as="h1" size={{ base: 'lg', md: 'xl' }} color="#0F172A">
+          <Heading as="h1" size={{ base: 'lg', md: 'xl' }} color="app.fg">
             TSIG 鍵管理
           </Heading>
-          <Text fontSize="sm" color="#64748B" mt="0.5">
+          <Text fontSize="sm" color="app.fg.subtle" mt="0.5">
             AXFR / IXFR および DNS NOTIFY 認証用の PowerDNS TSIG 共有鍵を管理します
           </Text>
         </Box>
-        <Button variant="ghost" size="sm" onClick={loadKeys} loading={loading} alignSelf={{ base: 'flex-start', sm: 'auto' }}>
-          <RefreshCw size={14} /> 更新
-        </Button>
+        <HStack gap="2" wrap="wrap">
+          <RefreshButton onClick={() => void loadKeys()} loading={keysQ.isValidating} />
+        </HStack>
       </Flex>
 
-      <Separator borderColor="#E2E8F0" />
-
-      {error && (
-        <Alert.Root status="error">
-          <Alert.Indicator />
-          <Alert.Title wordBreak="break-word">{error}</Alert.Title>
-        </Alert.Root>
-      )}
-      {notice && !createdKey && (
-        <Alert.Root status="success">
-          <Alert.Indicator />
-          <Alert.Title wordBreak="break-word">{notice}</Alert.Title>
-        </Alert.Root>
-      )}
+      <Separator borderColor="app.border" />
 
       {/* Newly Created / Generated TSIG Key Display */}
       {createdKey && (
         <Box
           id="created-tsig-key-panel"
           p="4"
-          bg="#F0FDFA"
-          border="1px solid #99F6E4"
-          borderLeft="4px solid #0F766E"
+          bg="app.bg.accent"
+          border="1px solid {colors.app.border.accent}"
+          borderLeft="4px solid {colors.app.accent}"
           borderRadius="6px"
           w="full"
           minW="0"
@@ -237,8 +208,8 @@ function TsigPage() {
           <Flex justify="space-between" align="flex-start" gap="3" mb="2.5">
             <Box minW="0">
               <HStack gap="2" wrap="wrap">
-                <KeyRound size={15} color="#0F766E" />
-                <Text fontSize="sm" fontWeight="700" color="#0F172A">
+                <KeyRound size={15} color="var(--chakra-colors-app-accent)" />
+                <Text fontSize="sm" fontWeight="700" color="app.fg">
                   TSIG 鍵を作成しました
                 </Text>
                 <Badge size="xs" colorPalette="teal" className="mono">
@@ -248,7 +219,7 @@ function TsigPage() {
                   {createdKey.algorithm}
                 </Badge>
               </HStack>
-              <Text fontSize="xs" color="#475569" mt="1">
+              <Text fontSize="xs" color="app.fg.muted" mt="1">
                 セカンダリサーバや <code className="mono">dig</code> の設定に使用する生成済み Base64 シークレット鍵です。
               </Text>
             </Box>
@@ -256,7 +227,7 @@ function TsigPage() {
               type="button"
               size="xs"
               variant="ghost"
-              color="#64748B"
+              color="app.fg.subtle"
               flexShrink={0}
               onClick={() => setCreatedKey(null)}
               aria-label="閉じる"
@@ -271,13 +242,13 @@ function TsigPage() {
                 id="created-tsig-secret-value"
                 px="3"
                 py="2.5"
-                bg="white"
-                border="1px solid #CBD5E1"
+                bg="app.bg"
+                border="1px solid {colors.app.border.strong}"
                 borderRadius="6px"
                 className="mono"
                 fontSize="sm"
                 fontWeight="600"
-                color="#0F172A"
+                color="app.fg"
                 wordBreak="break-all"
                 userSelect="all"
               >
@@ -307,7 +278,7 @@ function TsigPage() {
                   type="button"
                   size="xs"
                   variant="outline"
-                  bg="white"
+                  bg="app.bg"
                   onClick={() =>
                     copyText(
                       'created-dig',
@@ -328,7 +299,7 @@ function TsigPage() {
               </HStack>
             </VStack>
           ) : (
-            <Text fontSize="xs" color="#B45309">
+            <Text fontSize="xs" color="app.warning">
               PowerDNS API からシークレット文字列が返されませんでした。一覧の「表示」ボタンから個別取得を試してください。
             </Text>
           )}
@@ -337,7 +308,7 @@ function TsigPage() {
 
       {canWrite && selectedServerId && (
         <Box minW="0" w="full">
-          <Heading as="h2" size="sm" mb="3" color="#334155">
+          <Heading as="h2" size="sm" mb="3" color="app.fg.secondary">
             新規 TSIG 鍵作成
           </Heading>
           <form onSubmit={handleCreate}>
@@ -383,7 +354,7 @@ function TsigPage() {
                     type="button"
                     size="2xs"
                     variant="ghost"
-                    color="#0F766E"
+                    color="app.accent"
                     onClick={() => setSecret(generateRandomBase64Secret(algorithm))}
                   >
                     <Sparkles size={12} /> ランダム生成
@@ -414,11 +385,11 @@ function TsigPage() {
         </Box>
       )}
 
-      <Separator borderColor="#E2E8F0" />
+      <Separator borderColor="app.border" />
 
       <Box overflowX="auto" w="full" maxW="100%">
-        {loading ? (
-          <Spinner size="sm" color="#0F766E" />
+        {keysQ.isLoading ? (
+          <Spinner size="sm" color="app.accent" />
         ) : (
           <Table.Root size="sm" minW="600px">
             <Table.Header>
@@ -437,10 +408,10 @@ function TsigPage() {
                 const resolvedSecret = revealedSecrets[keyId] || k.key || '';
                 const isVisible = Boolean(visibleKeys[keyId]) && Boolean(resolvedSecret);
                 return (
-                  <Table.Row key={keyId} _hover={{ bg: '#F8FAFC' }}>
+                  <Table.Row key={keyId} _hover={{ bg: 'app.bg.subtle' }}>
                     <Table.Cell className="mono" fontWeight="600" fontSize="xs">
                       <HStack gap="1.5">
-                        <KeyRound size={14} color="#0F766E" />
+                        <KeyRound size={14} color="var(--chakra-colors-app-accent)" />
                         <Text>{k.name}</Text>
                       </HStack>
                     </Table.Cell>
@@ -449,7 +420,7 @@ function TsigPage() {
                         {k.algorithm}
                       </Badge>
                     </Table.Cell>
-                    <Table.Cell className="mono" fontSize="xs" color="#475569" wordBreak="break-all">
+                    <Table.Cell className="mono" fontSize="xs" color="app.fg.muted" wordBreak="break-all">
                       {isVisible
                         ? resolvedSecret
                         : resolvedSecret
@@ -504,7 +475,7 @@ function TsigPage() {
               })}
               {keys.length === 0 && (
                 <Table.Row>
-                  <Table.Cell colSpan={4} textAlign="center" py="6" color="#64748B">
+                  <Table.Cell colSpan={4} textAlign="center" py="6" color="app.fg.subtle">
                     登録された TSIG 鍵がありません。
                   </Table.Cell>
                 </Table.Row>

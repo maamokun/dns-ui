@@ -59,17 +59,17 @@ export function ReauthModal({ open, mfaEnabled, onComplete }: Props) {
       <Portal>
         <Dialog.Backdrop bg="blackAlpha.500" backdropFilter="blur(2px)" />
         <Dialog.Positioner p="3">
-          <Dialog.Content bg="white" borderRadius="xl" boxShadow="xl" maxW="440px" w="full" p="1">
+          <Dialog.Content bg="app.bg" borderRadius="xl" boxShadow="xl" maxW="440px" w="full" p="1">
             <form onSubmit={handleSubmit}>
               <Dialog.Header pb="2">
                 <Dialog.Title display="flex" alignItems="center" gap="2" fontSize="lg">
-                  <ShieldAlert size={20} color="#0F766E" />
+                  <ShieldAlert size={20} color="var(--chakra-colors-app-accent)" />
                   機密操作のための再認証
                 </Dialog.Title>
               </Dialog.Header>
               <Dialog.Body>
                 <VStack align="stretch" gap="4">
-                  <Text fontSize="sm" color="#475569">
+                  <Text fontSize="sm" color="app.fg.muted">
                     OWASPガイドラインに基づき、この操作を続行するには現在のパスワードによる再認証が必要です（成功時にセッションIDも自動ローテーションされます）。
                   </Text>
                   {error && (

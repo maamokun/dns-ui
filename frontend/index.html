@@ -7,6 +7,15 @@
       name="description"
       content="PowerDNS Authoritative Server Web Client with OWASP-hardened Authentication, Session Management, and AXFR/IXFR Zone Transfer Diagnostics"
     />
+    <script>
+      // Apply the saved color mode (or the OS preference) before first paint. Key shared with src/utils/colorMode.ts.
+      try {
+        var mode = localStorage.getItem('pdns_color_mode') ||
+          (matchMedia('(prefers-color-scheme: dark)').matches ? 'dark' : 'light');
+        document.documentElement.classList.add(mode);
+        document.documentElement.style.colorScheme = mode;
+      } catch (e) {}
+    </script>
     <title>PowerDNS Control — Authoritative DNS Console</title>
     <link
       rel="icon"

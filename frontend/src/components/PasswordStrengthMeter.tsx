@@ -39,7 +39,7 @@ export function PasswordStrengthMeter({ password, minLength = 15 }: Props) {
             flex="1"
             h="5px"
             borderRadius="full"
-            bg={score >= idx ? meta.color : '#E2E8F0'}
+            bg={score >= idx ? meta.color : 'app.border'}
             transition="background-color 0.2s ease"
           />
         ))}

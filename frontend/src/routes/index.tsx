@@ -1,7 +1,8 @@
-import React, { useCallback, useEffect, useState } from 'react';
+import React, { useState } from 'react';
 import { createFileRoute, Link } from '@tanstack/react-router';
+import { toast } from 'sonner';
+import useSWR from 'swr';
 import {
-  Alert,
   Badge,
   Box,
   Button,
@@ -16,7 +17,7 @@ import {
   Text,
   VStack,
 } from '@chakra-ui/react';
-import { ArrowLeftRight, Eraser, Globe, RefreshCw, Search, Server } from 'lucide-react';
+import { Eraser, Search, Server } from 'lucide-react';
 import {
   apiFetch,
   ApiError,
@@ -26,6 +27,8 @@ import {
   Zone,
 } from '../api/client';
 import { useAuth } from '../context/AuthContext';
+import { orFallback, toastOnError } from '../api/swr';
+import { RefreshButton } from '../components/RefreshButton';
 
 export const Route = createFileRoute('/')({
   component: ServerOverview,
@@ -33,42 +36,22 @@ export const Route = createFileRoute('/')({
 
 function ServerOverview() {
   const { selectedServer, selectedServerId } = useAuth();
-  const [info, setInfo] = useState<PdnsServerInfo | null>(null);
-  const [zones, setZones] = useState<Zone[]>([]);
-  const [stats, setStats] = useState<StatisticItem[]>([]);
-  const [loading, setLoading] = useState(false);
-  const [error, setError] = useState<string | null>(null);
+  const base = selectedServerId ? `/servers/${selectedServerId}` : null;
+  const loadError = toastOnError('PowerDNS サーバ情報の取得に失敗しました。', 'load-overview');
+  const infoQ = useSWR<PdnsServerInfo>(base && `${base}/info`, loadError);
+  const zonesQ = useSWR<Zone[]>(base && `${base}/zones`, loadError);
+  const statsQ = useSWR(base && `${base}/stats`, orFallback<StatisticItem[]>([]));
+  const info = infoQ.data;
+  const zones = zonesQ.data ?? [];
+  const stats = statsQ.data ?? [];
+  const refreshing = infoQ.isValidating || zonesQ.isValidating || statsQ.isValidating;
+  const refreshOverview = () => void Promise.all([infoQ.mutate(), zonesQ.mutate(), statsQ.mutate()]);
 
   const [searchQuery, setSearchQuery] = useState('');
   const [searchResults, setSearchResults] = useState<SearchResult[] | null>(null);
   const [searching, setSearching] = useState(false);
 
   const [flushDomain, setFlushDomain] = useState('');
-  const [flushNotice, setFlushNotice] = useState<string | null>(null);
-
-  const loadOverview = useCallback(async () => {
-    if (!selectedServerId) return;
-    setLoading(true);
-    setError(null);
-    try {
-      const [infoRes, zonesRes, statsRes] = await Promise.all([
-        apiFetch<PdnsServerInfo>(`/servers/${selectedServerId}/info`),
-        apiFetch<Zone[]>(`/servers/${selectedServerId}/zones`),
-        apiFetch<StatisticItem[]>(`/servers/${selectedServerId}/stats`).catch(() => []),
-      ]);
-      setInfo(infoRes);
-      setZones(zonesRes);
-      setStats(statsRes);
-    } catch (err) {
-      setError(err instanceof ApiError ? err.message : 'PowerDNS サーバ情報の取得に失敗しました。');
-    } finally {
-      setLoading(false);
-    }
-  }, [selectedServerId]);
-
-  useEffect(() => {
-    void loadOverview();
-  }, [loadOverview]);
 
   const handleSearch = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -81,7 +64,7 @@ function ServerOverview() {
       );
       setSearchResults(res);
     } catch (err) {
-      setError(err instanceof ApiError ? err.message : '検索に失敗しました。');
+      toast.error(err instanceof ApiError ? err.message : '検索に失敗しました。');
     } finally {
       setSearching(false);
     }
@@ -90,7 +73,6 @@ function ServerOverview() {
   const handleFlushCache = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!selectedServerId || !flushDomain.trim()) return;
-    setFlushNotice(null);
     try {
       const res = await apiFetch<{ count?: number; result?: string }>(
         `/servers/${selectedServerId}/cache/flush`,
@@ -99,10 +81,10 @@ function ServerOverview() {
           body: JSON.stringify({ domain: flushDomain.trim() }),
         }
       );
-      setFlushNotice(res.result || `キャッシュをクリアしました (${res.count ?? 0}件)`);
+      toast.success(res.result || `キャッシュをクリアしました (${res.count ?? 0}件)`);
       setFlushDomain('');
     } catch (err) {
-      setError(err instanceof ApiError ? err.message : 'キャッシュクリアに失敗しました。');
+      toast.error(err instanceof ApiError ? err.message : 'キャッシュクリアに失敗しました。');
     }
   };
 
@@ -117,10 +99,10 @@ function ServerOverview() {
   if (!selectedServer) {
     return (
       <VStack align="start" gap="4" py="6">
-        <Heading as="h1" size="xl" color="#0F172A">
+        <Heading as="h1" size="xl" color="app.fg">
           PowerDNS サーバを登録してください
         </Heading>
-        <Text color="#475569" fontSize="sm" maxW="560px">
+        <Text color="app.fg.muted" fontSize="sm" maxW="560px">
           接続先の PowerDNS Authoritative Server（HTTP API URL・API Key・AXFR/IXFR用 DNS ホスト/ポート）を登録すると、ゾーン管理と AXFR/IXFR 転送診断が利用できます。
         </Text>
         <Link to="/servers">
@@ -137,92 +119,73 @@ function ServerOverview() {
       {/* Page Header */}
       <Flex justify="space-between" align={{ base: 'stretch', md: 'flex-end' }} direction={{ base: 'column', md: 'row' }} gap="3" minW="0">
         <Box minW="0">
-          <Heading as="h1" size={{ base: 'lg', md: 'xl' }} color="#0F172A" wordBreak="break-word">
+          <Heading as="h1" size={{ base: 'lg', md: 'xl' }} color="app.fg" wordBreak="break-word">
             {selectedServer.name}
           </Heading>
-          <Text fontSize="xs" color="#64748B" className="mono" mt="1" wordBreak="break-all">
+          <Text fontSize="xs" color="app.fg.subtle" className="mono" mt="1" wordBreak="break-all">
             API: {selectedServer.api_url} / DNS TCP: {selectedServer.dns_host}:
             {selectedServer.dns_port}
           </Text>
         </Box>
         <HStack gap="2" wrap="wrap">
-          <Link to="/zones">
-            <Button variant="outline" size="sm">
-              <Globe size={14} /> ゾーン一覧
-            </Button>
-          </Link>
-          <Link to="/transfers">
-            <Button size="sm" bg="#0F766E" color="white" _hover={{ bg: '#115E59' }}>
-              <ArrowLeftRight size={14} /> AXFR / IXFR 実行
-            </Button>
-          </Link>
-          <Button variant="ghost" size="sm" onClick={loadOverview} loading={loading}>
-            <RefreshCw size={14} />
-          </Button>
+          <RefreshButton onClick={refreshOverview} loading={refreshing} />
         </HStack>
       </Flex>
-
-      {error && (
-        <Alert.Root status="error">
-          <Alert.Indicator />
-          <Alert.Title wordBreak="break-word">{error}</Alert.Title>
-        </Alert.Root>
-      )}
 
       {/* Flat Key-Value Metrics Strip (responsive) */}
       <Grid
         templateColumns={{ base: 'repeat(2, minmax(0, 1fr))', lg: 'repeat(4, minmax(0, 1fr))' }}
         gap={{ base: '4', md: '6' }}
         py="4"
-        borderTop="1px solid #E2E8F0"
-        borderBottom="1px solid #E2E8F0"
+        borderTop="1px solid {colors.app.border}"
+        borderBottom="1px solid {colors.app.border}"
         w="full"
         minW="0"
       >
         <Box minW="0">
-          <Text fontSize="11px" fontWeight="600" color="#64748B" textTransform="uppercase">
+          <Text fontSize="11px" fontWeight="600" color="app.fg.subtle" textTransform="uppercase">
             PowerDNS バージョン
           </Text>
-          <Text fontSize={{ base: 'md', md: 'lg' }} fontWeight="700" mt="1" className="mono" color="#0F172A" wordBreak="break-word">
-            {info?.version || (loading ? '...' : 'N/A')}
+          <Text fontSize={{ base: 'md', md: 'lg' }} fontWeight="700" mt="1" className="mono" color="app.fg" wordBreak="break-word">
+            {info?.version || (infoQ.isLoading ? '...' : 'N/A')}
           </Text>
-          <Text fontSize="xs" color="#0F766E">
+          <Text fontSize="xs" color="app.accent">
             {info?.daemon_type || 'authoritative'}
           </Text>
         </Box>
 
-        <Box minW="0" borderLeft={{ lg: '1px solid #E2E8F0' }} pl={{ lg: '6' }}>
-          <Text fontSize="11px" fontWeight="600" color="#64748B" textTransform="uppercase">
+        <Box minW="0" borderLeft={{ lg: '1px solid {colors.app.border}' }} pl={{ lg: '6' }}>
+          <Text fontSize="11px" fontWeight="600" color="app.fg.subtle" textTransform="uppercase">
             管理ゾーン数
           </Text>
-          <Text fontSize={{ base: 'xl', md: '2xl' }} fontWeight="700" mt="0.5" className="mono" color="#0F172A">
+          <Text fontSize={{ base: 'xl', md: '2xl' }} fontWeight="700" mt="0.5" className="mono" color="app.fg">
             {zones.length}
           </Text>
-          <Text fontSize="xs" color="#64748B">
+          <Text fontSize="xs" color="app.fg.subtle">
             DNSSEC 有効: {zones.filter((z) => z.dnssec).length}
           </Text>
         </Box>
 
-        <Box minW="0" borderLeft={{ lg: '1px solid #E2E8F0' }} pl={{ lg: '6' }}>
-          <Text fontSize="11px" fontWeight="600" color="#64748B" textTransform="uppercase">
+        <Box minW="0" borderLeft={{ lg: '1px solid {colors.app.border}' }} pl={{ lg: '6' }}>
+          <Text fontSize="11px" fontWeight="600" color="app.fg.subtle" textTransform="uppercase">
             UDP / TCP クエリ数
           </Text>
-          <Text fontSize={{ base: 'xl', md: '2xl' }} fontWeight="700" mt="0.5" className="mono" color="#0F172A" wordBreak="break-word">
+          <Text fontSize={{ base: 'xl', md: '2xl' }} fontWeight="700" mt="0.5" className="mono" color="app.fg" wordBreak="break-word">
             {statValue('udp-queries')}
           </Text>
-          <Text fontSize="xs" color="#64748B" className="mono" wordBreak="break-word">
+          <Text fontSize="xs" color="app.fg.subtle" className="mono" wordBreak="break-word">
             TCP: {statValue('tcp-queries')}
           </Text>
         </Box>
 
-        <Box minW="0" borderLeft={{ lg: '1px solid #E2E8F0' }} pl={{ lg: '6' }}>
-          <Text fontSize="11px" fontWeight="600" color="#64748B" textTransform="uppercase">
+        <Box minW="0" borderLeft={{ lg: '1px solid {colors.app.border}' }} pl={{ lg: '6' }}>
+          <Text fontSize="11px" fontWeight="600" color="app.fg.subtle" textTransform="uppercase">
             Packet Cache Hit / Miss
           </Text>
-          <Text fontSize={{ base: 'md', md: 'lg' }} fontWeight="700" mt="1" className="mono" color="#0F172A" wordBreak="break-word">
+          <Text fontSize={{ base: 'md', md: 'lg' }} fontWeight="700" mt="1" className="mono" color="app.fg" wordBreak="break-word">
             {statValue('packetcache-hit')} / {statValue('packetcache-miss')}
           </Text>
-          <Text fontSize="xs" color="#64748B" className="mono">
+          <Text fontSize="xs" color="app.fg.subtle" className="mono">
             Uptime: {statValue('uptime')}s
           </Text>
         </Box>
@@ -262,7 +225,7 @@ function ServerOverview() {
           {searchResults !== null && (
             <Box mt="4" overflowX="auto" w="full" maxW="100%">
               {searchResults.length === 0 ? (
-                <Text fontSize="sm" color="#64748B">
+                <Text fontSize="sm" color="app.fg.subtle">
                   一致するゾーンまたはレコードは見つかりませんでした。
                 </Text>
               ) : (
@@ -286,7 +249,7 @@ function ServerOverview() {
                             {item.type || item.object_type}
                           </Badge>
                         </Table.Cell>
-                        <Table.Cell className="mono" fontSize="xs" color="#334155">
+                        <Table.Cell className="mono" fontSize="xs" color="app.fg.secondary">
                           {item.content || '—'}
                         </Table.Cell>
                         <Table.Cell className="mono" fontSize="xs">
@@ -294,7 +257,7 @@ function ServerOverview() {
                             <Link
                               to="/zones/$zoneId"
                               params={{ zoneId: item.zone_id }}
-                              style={{ color: '#0F766E', textDecoration: 'underline' }}
+                              style={{ color: 'var(--chakra-colors-app-accent)', textDecoration: 'underline' }}
                             >
                               {item.zone || item.zone_id}
                             </Link>
@@ -313,15 +276,15 @@ function ServerOverview() {
 
         <Box
           minW="0"
-          borderTop={{ base: '1px solid #E2E8F0', lg: 'none' }}
+          borderTop={{ base: '1px solid {colors.app.border}', lg: 'none' }}
           pt={{ base: '6', lg: '0' }}
-          borderLeft={{ lg: '1px solid #E2E8F0' }}
+          borderLeft={{ lg: '1px solid {colors.app.border}' }}
           pl={{ lg: '8' }}
         >
           <Heading as="h2" size="md" mb="1.5">
-            キャッシュフラッシュ
+            キャッシュクリア
           </Heading>
-          <Text fontSize="xs" color="#64748B" mb="3">
+          <Text fontSize="xs" color="app.fg.subtle" mb="3">
             指定ドメインのキャッシュを即時破棄します（配下含む場合は末尾に{' '}
             <code className="mono">$</code>）。
           </Text>
@@ -340,16 +303,10 @@ function ServerOverview() {
               </Button>
             </HStack>
           </form>
-          {flushNotice && (
-            <Alert.Root status="success" size="sm" mt="3">
-              <Alert.Indicator />
-              <Alert.Title>{flushNotice}</Alert.Title>
-            </Alert.Root>
-          )}
         </Box>
       </Grid>
 
-      <Separator borderColor="#E2E8F0" />
+      <Separator borderColor="app.border" />
 
       {/* Flat Zones Summary Table */}
       <Box minW="0" w="full">
@@ -357,12 +314,12 @@ function ServerOverview() {
           <Heading as="h2" size="md">
             ゾーン一覧
           </Heading>
-          <Link to="/zones" style={{ fontSize: '13px', color: '#0F766E', fontWeight: 500 }}>
+          <Link to="/zones" style={{ fontSize: '13px', color: 'var(--chakra-colors-app-accent)', fontWeight: 500 }}>
             すべて表示 →
           </Link>
         </Flex>
-        {loading ? (
-          <Spinner size="sm" color="#0F766E" />
+        {zonesQ.isLoading ? (
+          <Spinner size="sm" color="app.accent" />
         ) : (
           <Box overflowX="auto" w="full" maxW="100%">
             <Table.Root size="sm" minW="540px">
@@ -377,12 +334,12 @@ function ServerOverview() {
             </Table.Header>
             <Table.Body>
               {zones.slice(0, 8).map((z) => (
-                <Table.Row key={z.id} _hover={{ bg: '#F8FAFC' }}>
+                <Table.Row key={z.id} _hover={{ bg: 'app.bg.subtle' }}>
                   <Table.Cell className="mono" fontWeight="600">
                     <Link
                       to="/zones/$zoneId"
                       params={{ zoneId: z.id }}
-                      style={{ color: '#0F766E' }}
+                      style={{ color: 'var(--chakra-colors-app-accent)' }}
                     >
                       {z.name}
                     </Link>
@@ -402,7 +359,7 @@ function ServerOverview() {
                   </Table.Cell>
                   <Table.Cell textAlign="right">
                     <Link to="/zones/$zoneId" params={{ zoneId: z.id }}>
-                      <Button size="xs" variant="ghost" color="#0F766E">
+                      <Button size="xs" variant="ghost" color="app.accent">
                         詳細 →
                       </Button>
                     </Link>

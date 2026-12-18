@@ -7,6 +7,7 @@ import {
   setCsrfToken,
 } from '../api/client';
 import { ReauthModal } from '../components/ReauthModal';
+import { clearSwrCache } from '../api/swr';
 
 interface AuthContextValue {
   session: MeResponse | null;
@@ -95,6 +96,7 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
     setSession(null);
     setServers([]);
     setSelectedServerIdState('');
+    void clearSwrCache();
   }, []);
 
   const requestReauth = useCallback((): Promise<boolean> => {
@@ -109,6 +111,7 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
       () => {
         setCsrfToken(null);
         setSession(null);
+        void clearSwrCache();
       },
       requestReauth
     );

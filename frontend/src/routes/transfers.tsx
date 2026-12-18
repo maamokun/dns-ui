@@ -1,5 +1,7 @@
-import React, { useCallback, useEffect, useState } from 'react';
+import React, { useEffect, useState } from 'react';
 import { createFileRoute } from '@tanstack/react-router';
+import { toast } from 'sonner';
+import useSWR from 'swr';
 import {
   Alert,
   Badge,
@@ -40,6 +42,7 @@ import {
   Zone,
 } from '../api/client';
 import { useAuth } from '../context/AuthContext';
+import { orFallback } from '../api/swr';
 
 export const Route = createFileRoute('/transfers')({
   validateSearch: (search: Record<string, unknown>): { zone?: string } => ({
@@ -53,8 +56,11 @@ function TransfersPage() {
   const { selectedServerId, selectedServer, session } = useAuth();
 
   const [mode, setMode] = useState<'AXFR' | 'IXFR'>('AXFR');
-  const [zones, setZones] = useState<Zone[]>([]);
-  const [tsigKeys, setTsigKeys] = useState<TsigKey[]>([]);
+  const serverBase = selectedServerId ? `/servers/${selectedServerId}` : null;
+  const zonesQ = useSWR(serverBase && `${serverBase}/zones`, orFallback<Zone[]>([]));
+  const tsigKeysQ = useSWR(serverBase && `${serverBase}/tsigkeys`, orFallback<TsigKey[]>([]));
+  const zones = zonesQ.data ?? [];
+  const tsigKeys = tsigKeysQ.data ?? [];
   const [zoneName, setZoneName] = useState(initialZone || '');
   const [clientSerial, setClientSerial] = useState('');
   const [hostOverride, setHostOverride] = useState('');
@@ -68,7 +74,6 @@ function TransfersPage() {
   const [manualTsigSecret, setManualTsigSecret] = useState('');
 
   const [running, setRunning] = useState(false);
-  const [error, setError] = useState<string | null>(null);
 
   const [activeAxfr, setActiveAxfr] = useState<{
     result: AxfrResult;
@@ -79,40 +84,19 @@ function TransfersPage() {
     bindZone: string | null;
   } | null>(null);
 
-  const [history, setHistory] = useState<TransferHistorySummary[]>([]);
-  const [loadingHistory, setLoadingHistory] = useState(false);
+  // On a failed refresh SWR keeps the last good list.
+  const historyQ = useSWR<TransferHistorySummary[]>('/transfers?limit=40');
+  const history = historyQ.data ?? [];
+  const loadHistory = () => historyQ.mutate();
 
   const canWrite = session?.user.role === 'admin' || session?.user.role === 'operator';
 
-  const loadHistory = useCallback(async () => {
-    setLoadingHistory(true);
-    try {
-      const list = await apiFetch<TransferHistorySummary[]>('/transfers?limit=40');
-      setHistory(list);
-    } catch {
-      // ignore
-    } finally {
-      setLoadingHistory(false);
+  // Default the target zone to the server's first zone.
+  useEffect(() => {
+    if (!zoneName && zonesQ.data && zonesQ.data.length > 0) {
+      setZoneName(zonesQ.data[0].name);
     }
-  }, []);
-
-  useEffect(() => {
-    void loadHistory();
-  }, [loadHistory]);
-
-  useEffect(() => {
-    if (!selectedServerId) return;
-    Promise.all([
-      apiFetch<Zone[]>(`/servers/${selectedServerId}/zones`).catch(() => []),
-      apiFetch<TsigKey[]>(`/servers/${selectedServerId}/tsigkeys`).catch(() => []),
-    ]).then(([zList, kList]) => {
-      setZones(zList);
-      setTsigKeys(kList);
-      if (!zoneName && zList.length > 0) {
-        setZoneName(zList[0].name);
-      }
-    });
-  }, [selectedServerId]);
+  }, [zonesQ.data]);
 
   useEffect(() => {
     if (initialZone) setZoneName(initialZone);
@@ -135,10 +119,9 @@ function TransfersPage() {
   const handleRunTransfer = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!zoneName.trim()) {
-      setError('ゾーン名を入力してください。');
+      toast.error('ゾーン名を入力してください。');
       return;
     }
-    setError(null);
     setRunning(true);
     setActiveAxfr(null);
     setActiveIxfr(null);
@@ -179,7 +162,7 @@ function TransfersPage() {
       }
       await loadHistory();
     } catch (err) {
-      setError(err instanceof ApiError ? err.message : 'ゾーン転送に失敗しました。');
+      toast.error(err instanceof ApiError ? err.message : 'ゾーン転送に失敗しました。');
       await loadHistory();
     } finally {
       setRunning(false);
@@ -187,11 +170,10 @@ function TransfersPage() {
   };
 
   const handleInspectHistory = async (id: string) => {
-    setError(null);
     try {
       const detail = await apiFetch<TransferDetailResponse>(`/transfers/${id}`);
       if (detail.summary.status === 'error') {
-        setError(detail.summary.error_message || 'この転送はエラーで終了しました。');
+        toast.error(detail.summary.error_message || 'この転送はエラーで終了しました。');
         return;
       }
       if (detail.summary.transfer_type === 'AXFR') {
@@ -208,7 +190,7 @@ function TransfersPage() {
         });
       }
     } catch (err) {
-      setError(err instanceof ApiError ? err.message : '履歴の読み込みに失敗しました。');
+      toast.error(err instanceof ApiError ? err.message : '履歴の読み込みに失敗しました。');
     }
   };
 
@@ -217,7 +199,7 @@ function TransfersPage() {
       await apiFetch(`/transfers/${id}`, { method: 'DELETE' });
       await loadHistory();
     } catch (err) {
-      setError(err instanceof ApiError ? err.message : '削除に失敗しました。');
+      toast.error(err instanceof ApiError ? err.message : '削除に失敗しました。');
     }
   };
 
@@ -234,22 +216,15 @@ function TransfersPage() {
   return (
     <VStack align="stretch" gap="8" w="full" minW="0">
       <Box minW="0">
-        <Heading as="h1" size={{ base: 'lg', md: 'xl' }} color="#0F172A">
+        <Heading as="h1" size={{ base: 'lg', md: 'xl' }} color="app.fg">
           AXFR / IXFR ゾーン転送
         </Heading>
-        <Text fontSize="sm" color="#64748B" mt="0.5">
+        <Text fontSize="sm" color="app.fg.subtle" mt="0.5">
           RFC 5936 (AXFR) / RFC 1995 (IXFR) / RFC 2845 (TSIG) 準拠の TCP DNS ゾーン転送クライアント・差分ビューア
         </Text>
       </Box>
 
-      <Separator borderColor="#E2E8F0" />
-
-      {error && (
-        <Alert.Root status="error">
-          <Alert.Indicator />
-          <Alert.Title wordBreak="break-word">{error}</Alert.Title>
-        </Alert.Root>
-      )}
+      <Separator borderColor="app.border" />
 
       {/* Flat Transfer Runner Form */}
       <form onSubmit={handleRunTransfer}>
@@ -259,7 +234,7 @@ function TransfersPage() {
               id="mode-axfr-btn"
               size="sm"
               bg={mode === 'AXFR' ? '#0F766E' : 'transparent'}
-              color={mode === 'AXFR' ? 'white' : '#334155'}
+              color={mode === 'AXFR' ? 'white' : 'app.fg.secondary'}
               variant={mode === 'AXFR' ? 'solid' : 'outline'}
               onClick={() => setMode('AXFR')}
             >
@@ -269,7 +244,7 @@ function TransfersPage() {
               id="mode-ixfr-btn"
               size="sm"
               bg={mode === 'IXFR' ? '#0F766E' : 'transparent'}
-              color={mode === 'IXFR' ? 'white' : '#334155'}
+              color={mode === 'IXFR' ? 'white' : 'app.fg.secondary'}
               variant={mode === 'IXFR' ? 'solid' : 'outline'}
               onClick={() => setMode('IXFR')}
             >
@@ -351,7 +326,7 @@ function TransfersPage() {
           {/* Flat TSIG Row */}
           <VStack align="stretch" gap="3" pt="2" minW="0">
             <HStack gap="2.5" wrap="wrap">
-              <Text fontSize="xs" fontWeight="600" color="#475569">
+              <Text fontSize="xs" fontWeight="600" color="app.fg.muted">
                 TSIG 認証 (RFC 2845):
               </Text>
               <HStack gap="1.5" wrap="wrap">
@@ -361,7 +336,7 @@ function TransfersPage() {
                     size="xs"
                     variant={tsigMode === tm ? 'solid' : 'outline'}
                     bg={tsigMode === tm ? '#0F766E' : 'transparent'}
-                    color={tsigMode === tm ? 'white' : '#334155'}
+                    color={tsigMode === tm ? 'white' : 'app.fg.secondary'}
                     onClick={() => setTsigMode(tm)}
                   >
                     {tm === 'none'
@@ -426,7 +401,7 @@ function TransfersPage() {
           </VStack>
 
           <Flex justify="space-between" align="center" wrap="wrap" gap="3" pt="1">
-            <Text fontSize="xs" color="#64748B" wordBreak="break-all">
+            <Text fontSize="xs" color="app.fg.subtle" wordBreak="break-all">
               実行先:{' '}
               <code className="mono">
                 {hostOverride || selectedServer?.dns_host || '未指定'}:
@@ -452,11 +427,11 @@ function TransfersPage() {
       {/* Active AXFR Result */}
       {activeAxfr && (
         <>
-          <Separator borderColor="#E2E8F0" />
+          <Separator borderColor="app.border" />
           <Box minW="0" w="full">
             <Flex justify="space-between" align="center" mb="4" wrap="wrap" gap="2">
               <HStack gap="2.5" wrap="wrap">
-                <ArrowLeftRight size={17} color="#0F766E" />
+                <ArrowLeftRight size={17} color="var(--chakra-colors-app-accent)" />
                 <Heading as="h2" size="md" className="mono" wordBreak="break-all">
                   AXFR 結果: {activeAxfr.result.zone}
                 </Heading>
@@ -469,7 +444,7 @@ function TransfersPage() {
                     <ShieldCheck size={12} /> TSIG Verified
                   </Badge>
                 )}
-                <Text fontSize="xs" color="#64748B" className="mono">
+                <Text fontSize="xs" color="app.fg.subtle" className="mono">
                   {activeAxfr.result.duration_ms}ms / {activeAxfr.result.messages_received} msg
                 </Text>
               </HStack>
@@ -496,7 +471,7 @@ function TransfersPage() {
             <Tabs.Root defaultValue="table" variant="line" w="full" minW="0">
               <Tabs.List
                 mb="3"
-                borderBottom="1px solid #E2E8F0"
+                borderBottom="1px solid {colors.app.border}"
                 overflowX="auto"
                 overflowY="hidden"
                 whiteSpace="nowrap"
@@ -528,7 +503,7 @@ function TransfersPage() {
                           <Table.Cell className="mono" fontSize="xs" fontWeight="600">
                             {rec.name}
                           </Table.Cell>
-                          <Table.Cell className="mono" fontSize="xs" color="#64748B">
+                          <Table.Cell className="mono" fontSize="xs" color="app.fg.subtle">
                             {rec.ttl}
                           </Table.Cell>
                           <Table.Cell className="mono" fontSize="xs">
@@ -555,7 +530,7 @@ function TransfersPage() {
                   className="mono"
                   fontSize="xs"
                   rows={14}
-                  bg="#F8FAFC"
+                  bg="app.bg.subtle"
                   value={activeAxfr.bindZone}
                 />
               </Tabs.Content>
@@ -567,11 +542,11 @@ function TransfersPage() {
       {/* Active IXFR Result */}
       {activeIxfr && (
         <>
-          <Separator borderColor="#E2E8F0" />
+          <Separator borderColor="app.border" />
           <Box minW="0" w="full">
             <Flex justify="space-between" align="center" mb="4" wrap="wrap" gap="2">
               <HStack gap="2.5" wrap="wrap">
-                <ArrowLeftRight size={17} color="#0F766E" />
+                <ArrowLeftRight size={17} color="var(--chakra-colors-app-accent)" />
                 <Heading as="h2" size="md" className="mono" wordBreak="break-all">
                   IXFR 結果: {activeIxfr.result.zone}
                 </Heading>
@@ -595,7 +570,7 @@ function TransfersPage() {
                     <ShieldCheck size={12} /> TSIG Verified
                   </Badge>
                 )}
-                <Text fontSize="xs" color="#64748B" className="mono">
+                <Text fontSize="xs" color="app.fg.subtle" className="mono">
                   {activeIxfr.result.duration_ms}ms
                 </Text>
               </HStack>
@@ -623,7 +598,7 @@ function TransfersPage() {
                     className="mono"
                     fontSize="xs"
                     rows={12}
-                    bg="#F8FAFC"
+                    bg="app.bg.subtle"
                     value={activeIxfr.bindZone}
                   />
                 )}
@@ -632,21 +607,21 @@ function TransfersPage() {
               <VStack align="stretch" gap="4" minW="0">
                 {activeIxfr.result.sequences.map((seq, idx) => (
                   <Box key={idx} minW="0" w="full">
-                    <Text fontSize="xs" fontWeight="600" className="mono" color="#475569" mb="2">
+                    <Text fontSize="xs" fontWeight="600" className="mono" color="app.fg.muted" mb="2">
                       Delta #{idx + 1}: Serial {seq.from_serial} → {seq.to_serial}
                     </Text>
-                    <Box overflowX="auto" w="full" maxW="100%" borderTop="1px solid #E2E8F0">
+                    <Box overflowX="auto" w="full" maxW="100%" borderTop="1px solid {colors.app.border}">
                       <Table.Root size="sm" minW="540px">
                         <Table.Body>
                           {seq.deleted.map((rec, i) => (
-                            <Table.Row key={`del-${i}`} bg="#FEF2F2">
-                              <Table.Cell w="36px" fontWeight="700" color="#DC2626" className="mono">
+                            <Table.Row key={`del-${i}`} bg="app.bg.danger">
+                              <Table.Cell w="36px" fontWeight="700" color="app.danger" className="mono">
                                 -
                               </Table.Cell>
-                              <Table.Cell className="mono" fontSize="xs" color="#991B1B">
+                              <Table.Cell className="mono" fontSize="xs" color="app.danger">
                                 {rec.name}
                               </Table.Cell>
-                              <Table.Cell className="mono" fontSize="xs" color="#991B1B">
+                              <Table.Cell className="mono" fontSize="xs" color="app.danger">
                                 {rec.ttl}
                               </Table.Cell>
                               <Table.Cell>
@@ -654,20 +629,20 @@ function TransfersPage() {
                                   {rec.rtype}
                                 </Badge>
                               </Table.Cell>
-                              <Table.Cell className="mono" fontSize="xs" color="#991B1B">
+                              <Table.Cell className="mono" fontSize="xs" color="app.danger">
                                 {rec.content}
                               </Table.Cell>
                             </Table.Row>
                           ))}
                           {seq.added.map((rec, i) => (
-                            <Table.Row key={`add-${i}`} bg="#F0FDF4">
-                              <Table.Cell w="36px" fontWeight="700" color="#16A34A" className="mono">
+                            <Table.Row key={`add-${i}`} bg="app.bg.success">
+                              <Table.Cell w="36px" fontWeight="700" color="app.success" className="mono">
                                 +
                               </Table.Cell>
-                              <Table.Cell className="mono" fontSize="xs" color="#166534">
+                              <Table.Cell className="mono" fontSize="xs" color="app.success">
                                 {rec.name}
                               </Table.Cell>
-                              <Table.Cell className="mono" fontSize="xs" color="#166534">
+                              <Table.Cell className="mono" fontSize="xs" color="app.success">
                                 {rec.ttl}
                               </Table.Cell>
                               <Table.Cell>
@@ -675,7 +650,7 @@ function TransfersPage() {
                                   {rec.rtype}
                                 </Badge>
                               </Table.Cell>
-                              <Table.Cell className="mono" fontSize="xs" color="#166534">
+                              <Table.Cell className="mono" fontSize="xs" color="app.success">
                                 {rec.content}
                               </Table.Cell>
                             </Table.Row>
@@ -691,18 +666,18 @@ function TransfersPage() {
         </>
       )}
 
-      <Separator borderColor="#E2E8F0" />
+      <Separator borderColor="app.border" />
 
       {/* Persistent Transfer History */}
       <Box minW="0" w="full">
         <HStack justify="space-between" mb="3" wrap="wrap" gap="2">
           <HStack gap="2">
-            <History size={16} color="#0F766E" />
+            <History size={16} color="var(--chakra-colors-app-accent)" />
             <Heading as="h2" size="md">
               転送履歴 (SQLite スナップショット)
             </Heading>
           </HStack>
-          {loadingHistory && <Spinner size="xs" color="#0F766E" />}
+          {historyQ.isValidating && <Spinner size="xs" color="app.accent" />}
         </HStack>
 
         <Box overflowX="auto" w="full" maxW="100%">
@@ -720,8 +695,8 @@ function TransfersPage() {
             </Table.Header>
             <Table.Body>
               {history.map((item) => (
-                <Table.Row key={item.id} _hover={{ bg: '#F8FAFC' }}>
-                  <Table.Cell fontSize="xs" color="#64748B" className="mono">
+                <Table.Row key={item.id} _hover={{ bg: 'app.bg.subtle' }}>
+                  <Table.Cell fontSize="xs" color="app.fg.subtle" className="mono">
                     {new Date(item.created_at).toLocaleString('ja-JP')}
                   </Table.Cell>
                   <Table.Cell>
@@ -736,7 +711,7 @@ function TransfersPage() {
                   <Table.Cell className="mono" fontSize="xs" fontWeight="600">
                     {item.zone_name}
                   </Table.Cell>
-                  <Table.Cell className="mono" fontSize="xs" color="#475569">
+                  <Table.Cell className="mono" fontSize="xs" color="app.fg.muted">
                     {item.target_host}:{item.target_port}
                     {item.tsig_key_name && (
                       <Badge size="xs" ml="1.5" colorPalette="green">
@@ -779,7 +754,7 @@ function TransfersPage() {
                       <Button
                         size="xs"
                         variant="ghost"
-                        color="#0F766E"
+                        color="app.accent"
                         onClick={() => handleInspectHistory(item.id)}
                       >
                         表示
@@ -800,7 +775,7 @@ function TransfersPage() {
               ))}
               {history.length === 0 && (
                 <Table.Row>
-                  <Table.Cell colSpan={7} textAlign="center" py="6" color="#64748B">
+                  <Table.Cell colSpan={7} textAlign="center" py="6" color="app.fg.subtle">
                     転送履歴はまだありません。上のフォームから AXFR / IXFR を実行してください。
                   </Table.Cell>
                 </Table.Row>

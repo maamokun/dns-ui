@@ -77,7 +77,7 @@ export function CreateZoneModal({ open, onClose, onCreate }: Props) {
         <Dialog.Backdrop bg="blackAlpha.500" backdropFilter="blur(2px)" />
         <Dialog.Positioner p="3">
           <Dialog.Content
-            bg="white"
+            bg="app.bg"
             borderRadius="xl"
             boxShadow="xl"
             maxW="520px"

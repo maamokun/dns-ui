@@ -5,6 +5,7 @@
   "type": "module",
   "scripts": {
     "dev": "vite --host 127.0.0.1 --port 5173",
+    "dev:mock": "vite --mode mock --host 127.0.0.1 --port 5173",
     "build": "tsc -b && vite build",
     "preview": "vite preview --host 127.0.0.1 --port 5173"
   },
@@ -14,7 +15,9 @@
     "@tanstack/react-router": "^1.171.0",
     "lucide-react": "^1.93.0",
     "react": "^19.3.1",
-    "react-dom": "^19.3.1"
+    "react-dom": "^19.3.1",
+    "sonner": "^2.0.8",
+    "swr": "^2.5.1"
   },
   "devDependencies": {
     "@tanstack/router-plugin": "^1.170.1",

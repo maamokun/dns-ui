@@ -1,5 +1,6 @@
-import React, { useEffect, useState } from 'react';
+import React, { useState } from 'react';
 import { createFileRoute, useNavigate } from '@tanstack/react-router';
+import useSWR from 'swr';
 import {
   Alert,
   Box,
@@ -26,9 +27,9 @@ function LoginPage() {
   const { applyAuthenticated } = useAuth();
   const navigate = useNavigate();
 
-  const [statusLoading, setStatusLoading] = useState(true);
-  const [needsSetup, setNeedsSetup] = useState(false);
-  const [minPasswordLen, setMinPasswordLen] = useState(15);
+  const statusQ = useSWR<AuthStatusResponse>('/auth/status');
+  const needsSetup = statusQ.data?.needs_setup ?? false;
+  const minPasswordLen = statusQ.data?.min_password_length ?? 15;
 
   const [username, setUsername] = useState('');
   const [email, setEmail] = useState('');
@@ -41,17 +42,11 @@ function LoginPage() {
   const [submitting, setSubmitting] = useState(false);
   const [error, setError] = useState<string | null>(null);
 
-  useEffect(() => {
-    apiFetch<AuthStatusResponse>('/auth/status')
-      .then((res) => {
-        setNeedsSetup(res.needs_setup);
-        setMinPasswordLen(res.min_password_length);
-      })
-      .catch(() => {
-        setError('バックエンド API への接続に失敗しました。サーバが起動しているか確認してください。');
-      })
-      .finally(() => setStatusLoading(false));
-  }, []);
+  const shownError =
+    error ??
+    (statusQ.error
+      ? 'バックエンド API への接続に失敗しました。サーバが起動しているか確認してください。'
+      : null);
 
   const handleSetup = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -123,16 +118,16 @@ function LoginPage() {
     }
   };
 
-  if (statusLoading) {
+  if (statusQ.isLoading) {
     return (
-      <Center minH="100vh" bg="#F7F9FC">
-        <Spinner size="lg" color="#0F766E" />
+      <Center minH="100vh" bg="app.bg.subtle">
+        <Spinner size="lg" color="app.accent" />
       </Center>
     );
   }
 
   return (
-    <Center minH="100vh" bg="#FFFFFF" px="4" py="10">
+    <Center minH="100vh" bg="app.bg" px="4" py="10">
       <Box w="100%" maxW="400px">
         <VStack align="stretch" gap="6">
           <HStack gap="3">
@@ -148,10 +143,10 @@ function LoginPage() {
               DNS
             </Center>
             <Box>
-              <Heading as="h1" size="md" color="#0F172A">
+              <Heading as="h1" size="md" color="app.fg">
                 PowerDNS Control
               </Heading>
-              <Text fontSize="xs" color="#64748B">
+              <Text fontSize="xs" color="app.fg.subtle">
                 {needsSetup
                   ? '初期管理者アカウントのセットアップ'
                   : mfaChallenge
@@ -161,17 +156,17 @@ function LoginPage() {
             </Box>
           </HStack>
 
-          {error && (
+          {shownError && (
             <Alert.Root status="error" size="sm">
               <Alert.Indicator />
-              <Alert.Title>{error}</Alert.Title>
+              <Alert.Title>{shownError}</Alert.Title>
             </Alert.Root>
           )}
 
           {needsSetup ? (
             <form onSubmit={handleSetup}>
               <VStack align="stretch" gap="4">
-                <Text fontSize="sm" color="#475569">
+                <Text fontSize="sm" color="app.fg.muted">
                   初回起動のため管理者アカウントを作成します。OWASP / NIST SP 800-63B に準拠し、
                   {minPasswordLen}文字以上のパスフレーズを設定してください。
                 </Text>
@@ -244,7 +239,7 @@ function LoginPage() {
           ) : mfaChallenge ? (
             <form onSubmit={handleMfaVerify}>
               <VStack align="stretch" gap="4">
-                <Text fontSize="sm" color="#475569">
+                <Text fontSize="sm" color="app.fg.muted">
                   認証アプリ (Authenticator) に表示されている 6桁のワンタイムコードを入力してください。
                 </Text>
 
@@ -334,7 +329,7 @@ function LoginPage() {
             </form>
           )}
 
-          <Box pt="3" borderTop="1px solid #F1F5F9" fontSize="xs" color="#64748B">
+          <Box pt="3" borderTop="1px solid {colors.app.border}" fontSize="xs" color="app.fg.subtle">
             Argon2id + 256-bit HttpOnly セッション + Synchronizer CSRF + OWASP ロックアウト保護
           </Box>
         </VStack>

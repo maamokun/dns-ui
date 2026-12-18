@@ -27,7 +27,7 @@ code {
 
 input::placeholder,
 textarea::placeholder {
-  color: #94a3b8 !important;
+  color: var(--chakra-colors-app-fg-faint) !important;
   opacity: 1 !important;
 }
 
@@ -38,9 +38,9 @@ textarea::placeholder {
   height: 38px;
   padding: 0 12px;
   border-radius: 6px;
-  border: 1px solid #cbd5e1;
-  background-color: #ffffff;
-  color: #0f172a;
+  border: 1px solid var(--chakra-colors-app-border-strong);
+  background-color: var(--chakra-colors-app-bg);
+  color: var(--chakra-colors-app-fg);
   font-size: 14px;
   outline: none;
   transition: border-color 0.15s ease, box-shadow 0.15s ease;

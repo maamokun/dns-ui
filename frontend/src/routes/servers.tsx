@@ -1,7 +1,7 @@
 import React, { useState } from 'react';
 import { createFileRoute } from '@tanstack/react-router';
+import { toast } from 'sonner';
 import {
-  Alert,
   Badge,
   Box,
   Button,
@@ -36,14 +36,10 @@ function ServersPage() {
   const [isDefault, setIsDefault] = useState(true);
 
   const [submitting, setSubmitting] = useState(false);
-  const [error, setError] = useState<string | null>(null);
-  const [notice, setNotice] = useState<string | null>(null);
   const [testResults, setTestResults] = useState<Record<string, string>>({});
 
   const handleAdd = async (e: React.FormEvent) => {
     e.preventDefault();
-    setError(null);
-    setNotice(null);
     setSubmitting(true);
     try {
       const created = await apiFetch<{ id: string; name: string }>('/servers', {
@@ -58,13 +54,13 @@ function ServersPage() {
           is_default: isDefault,
         }),
       });
-      setNotice(`PowerDNS サーバ "${created.name}" を登録しました (API Key は AES-256-GCM で暗号化保存)。`);
+      toast.success(`PowerDNS サーバ "${created.name}" を登録しました (API Key は AES-256-GCM で暗号化保存)。`);
       setName('');
       setApiKey('');
       await refreshServers();
       setSelectedServerId(created.id);
     } catch (err) {
-      setError(err instanceof ApiError ? err.message : 'サーバの登録に失敗しました。');
+      toast.error(err instanceof ApiError ? err.message : 'サーバの登録に失敗しました。');
     } finally {
       setSubmitting(false);
     }
@@ -88,46 +84,31 @@ function ServersPage() {
 
   const handleDelete = async (id: string, srvName: string) => {
     if (!window.confirm(`サーバ設定 "${srvName}" を削除しますか？`)) return;
-    setError(null);
-    setNotice(null);
     try {
       await apiFetch(`/servers/${id}`, { method: 'DELETE' });
-      setNotice(`サーバ設定 "${srvName}" を削除しました。`);
+      toast.success(`サーバ設定 "${srvName}" を削除しました。`);
       await refreshServers();
     } catch (err) {
-      setError(err instanceof ApiError ? err.message : '削除に失敗しました。');
+      toast.error(err instanceof ApiError ? err.message : '削除に失敗しました。');
     }
   };
 
   return (
     <VStack align="stretch" gap="7" w="full" minW="0">
       <Box minW="0">
-        <Heading as="h1" size={{ base: 'lg', md: 'xl' }} color="#0F172A">
+        <Heading as="h1" size={{ base: 'lg', md: 'xl' }} color="app.fg">
           PowerDNS サーバ設定
         </Heading>
-        <Text fontSize="sm" color="#64748B" mt="0.5">
+        <Text fontSize="sm" color="app.fg.subtle" mt="0.5">
           複数の PowerDNS Authoritative Server 接続先（HTTP API + AXFR/IXFR 用 TCP DNS）を管理します。API Key は SQLite 内に AES-256-GCM で暗号化保存されます。
         </Text>
       </Box>
 
-      <Separator borderColor="#E2E8F0" />
-
-      {error && (
-        <Alert.Root status="error">
-          <Alert.Indicator />
-          <Alert.Title wordBreak="break-word">{error}</Alert.Title>
-        </Alert.Root>
-      )}
-      {notice && (
-        <Alert.Root status="success">
-          <Alert.Indicator />
-          <Alert.Title wordBreak="break-word">{notice}</Alert.Title>
-        </Alert.Root>
-      )}
+      <Separator borderColor="app.border" />
 
       {isAdmin && (
         <Box minW="0" w="full">
-          <Heading as="h2" size="sm" mb="4" color="#334155">
+          <Heading as="h2" size="sm" mb="4" color="app.fg.secondary">
             PowerDNS サーバを追加
           </Heading>
           <form onSubmit={handleAdd}>
@@ -219,7 +200,7 @@ function ServersPage() {
                   checked={isDefault}
                   onChange={(e) => setIsDefault(e.target.checked)}
                 />
-                <label htmlFor="srv-default-checkbox" style={{ fontSize: '13px', color: '#475569' }}>
+                <label htmlFor="srv-default-checkbox" style={{ fontSize: '13px', color: 'var(--chakra-colors-app-fg-muted)' }}>
                   デフォルトの接続先サーバとして設定
                 </label>
               </HStack>
@@ -228,10 +209,10 @@ function ServersPage() {
         </Box>
       )}
 
-      <Separator borderColor="#E2E8F0" />
+      <Separator borderColor="app.border" />
 
       <Box minW="0" w="full">
-        <Heading as="h2" size="sm" mb="3" color="#334155">
+        <Heading as="h2" size="sm" mb="3" color="app.fg.secondary">
           登録済みサーバ一覧
         </Heading>
         <Box overflowX="auto" w="full" maxW="100%">
@@ -247,10 +228,10 @@ function ServersPage() {
           </Table.Header>
           <Table.Body>
             {servers.map((srv) => (
-              <Table.Row key={srv.id} _hover={{ bg: '#F8FAFC' }}>
+              <Table.Row key={srv.id} _hover={{ bg: 'app.bg.subtle' }}>
                 <Table.Cell fontWeight="600" fontSize="sm">
                   <HStack gap="2">
-                    <Server size={14} color="#0F766E" />
+                    <Server size={14} color="var(--chakra-colors-app-accent)" />
                     <Text>{srv.name}</Text>
                     {srv.is_default && (
                       <Badge size="xs" colorPalette="teal">
@@ -267,16 +248,16 @@ function ServersPage() {
                 </Table.Cell>
                 <Table.Cell fontSize="xs" className="mono">
                   {testResults[srv.id] ? (
-                    <Text color={testResults[srv.id].startsWith('OK') ? '#059669' : '#DC2626'}>
+                    <Text color={testResults[srv.id].startsWith('OK') ? 'app.success' : 'app.danger'}>
                       {testResults[srv.id]}
                     </Text>
                   ) : (
-                    <Text color="#94A3B8">—</Text>
+                    <Text color="app.fg.faint">—</Text>
                   )}
                 </Table.Cell>
                 <Table.Cell textAlign="right">
                   <HStack justify="flex-end" gap="1.5">
-                    <Button size="xs" variant="ghost" color="#0F766E" onClick={() => handleTest(srv.id)}>
+                    <Button size="xs" variant="ghost" color="app.accent" onClick={() => handleTest(srv.id)}>
                       <CheckCircle2 size={13} /> 接続テスト
                     </Button>
                     {isAdmin && (
@@ -295,7 +276,7 @@ function ServersPage() {
             ))}
             {servers.length === 0 && (
               <Table.Row>
-                <Table.Cell colSpan={5} textAlign="center" py="6" color="#64748B">
+                <Table.Cell colSpan={5} textAlign="center" py="6" color="app.fg.subtle">
                   サーバが登録されていません。上のフォームから PowerDNS サーバを追加してください。
                 </Table.Cell>
               </Table.Row>

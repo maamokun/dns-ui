@@ -27,10 +27,10 @@ function RootComponent() {
 
   if (loading) {
     return (
-      <Center minH="100vh" bg="#F7F9FC">
+      <Center minH="100vh" bg="app.bg.subtle">
         <VStack gap="3">
-          <Spinner size="lg" color="#0F766E" />
-          <Text fontSize="sm" color="#64748B">
+          <Spinner size="lg" color="app.accent" />
+          <Text fontSize="sm" color="app.fg.subtle">
             セッションを検証しています...
           </Text>
         </VStack>

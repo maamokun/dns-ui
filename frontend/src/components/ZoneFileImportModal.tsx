@@ -277,7 +277,7 @@ export function ZoneFileImportModal({
         <Dialog.Backdrop bg="blackAlpha.500" backdropFilter="blur(2px)" />
         <Dialog.Positioner p={{ base: '2', sm: '4' }}>
           <Dialog.Content
-            bg="white"
+            bg="app.bg"
             borderRadius="xl"
             boxShadow="xl"
             maxW="980px"
@@ -299,14 +299,14 @@ export function ZoneFileImportModal({
             >
               {/* Fixed Header + Step Switcher */}
               <Dialog.Header
-                borderBottom="1px solid #E2E8F0"
+                borderBottom="1px solid {colors.app.border}"
                 flexShrink={0}
                 pb="3"
                 display="block"
               >
                 <Flex justify="space-between" align="center" gap="3" wrap="wrap">
                   <Dialog.Title display="flex" alignItems="center" gap="2" fontSize="lg">
-                    <FileText size={18} color="#0F766E" />
+                    <FileText size={18} color="var(--chakra-colors-app-accent)" />
                     {isExisting
                       ? `ゾーンファイル取込 (${existingZoneName})`
                       : 'BIND ゾーンファイルから新規ゾーン追加'}
@@ -315,7 +315,7 @@ export function ZoneFileImportModal({
                     type="button"
                     size="xs"
                     variant="ghost"
-                    color="#64748B"
+                    color="app.fg.subtle"
                     onClick={resetAndClose}
                     aria-label="閉じる"
                   >
@@ -331,7 +331,7 @@ export function ZoneFileImportModal({
                     size="xs"
                     variant={activeStep === 'input' ? 'solid' : 'outline'}
                     bg={activeStep === 'input' ? '#0F766E' : undefined}
-                    color={activeStep === 'input' ? 'white' : '#334155'}
+                    color={activeStep === 'input' ? 'white' : 'app.fg.secondary'}
                     onClick={() => setActiveStep('input')}
                   >
                     1. ソース入力
@@ -347,7 +347,7 @@ export function ZoneFileImportModal({
                     size="xs"
                     variant={activeStep === 'preview' ? 'solid' : 'outline'}
                     bg={activeStep === 'preview' ? '#0F766E' : undefined}
-                    color={activeStep === 'preview' ? 'white' : '#334155'}
+                    color={activeStep === 'preview' ? 'white' : 'app.fg.secondary'}
                     disabled={!preview && !content.trim()}
                     loading={parsing && activeStep === 'input'}
                     onClick={() => {
@@ -391,8 +391,8 @@ export function ZoneFileImportModal({
                         p="4"
                         borderRadius="8px"
                         border="1.5px dashed"
-                        borderColor={dragging ? '#0F766E' : '#CBD5E1'}
-                        bg={dragging ? '#F0FDFA' : '#F8FAFC'}
+                        borderColor={dragging ? 'app.accent' : 'app.border.strong'}
+                        bg={dragging ? 'app.bg.accent' : 'app.bg.subtle'}
                         transition="all 0.15s ease"
                       >
                         <Flex
@@ -402,10 +402,10 @@ export function ZoneFileImportModal({
                           gap="3"
                         >
                           <Box>
-                            <Text fontSize="sm" fontWeight="600" color="#0F172A">
+                            <Text fontSize="sm" fontWeight="600" color="app.fg">
                               BIND マスターゾーンファイル (.zone / .db / .txt) を選択またはドロップ
                             </Text>
-                            <Text fontSize="xs" color="#64748B" mt="0.5">
+                            <Text fontSize="xs" color="app.fg.subtle" mt="0.5">
                               $ORIGIN / $TTL / 複数行 SOA に対応。読み込み後、自動で解析プレビューへ移動します。
                             </Text>
                           </Box>
@@ -422,7 +422,7 @@ export function ZoneFileImportModal({
                               type="button"
                               size="xs"
                               variant="outline"
-                              bg="white"
+                              bg="app.bg"
                               onClick={() => fileInputRef.current?.click()}
                             >
                               <Upload size={14} /> ファイルを選択
@@ -519,10 +519,10 @@ export function ZoneFileImportModal({
                             w="full"
                             p="3"
                             borderRadius="6px"
-                            border="1px solid #E2E8F0"
-                            bg="#F8FAFC"
+                            border="1px solid {colors.app.border}"
+                            bg="app.bg.subtle"
                           >
-                            <Text fontSize="xs" color="#475569" mb="2">
+                            <Text fontSize="xs" color="app.fg.muted" mb="2">
                               大容量ファイル（{contentStats.lines.toLocaleString()} 行 /{' '}
                               {formatBytes(contentStats.bytes)}）のため、操作レスポンス維持のためテキスト編集欄を折りたたんでいます（先頭 15 行のみ表示）。
                             </Text>
@@ -530,7 +530,7 @@ export function ZoneFileImportModal({
                               as="pre"
                               className="mono"
                               fontSize="11px"
-                              color="#334155"
+                              color="app.fg.secondary"
                               overflowX="auto"
                               maxH="180px"
                               overflowY="auto"
@@ -548,7 +548,7 @@ export function ZoneFileImportModal({
                             fontSize="xs"
                             rows={11}
                             maxH="45vh"
-                            bg="#F8FAFC"
+                            bg="app.bg.subtle"
                             placeholder={
                               '$ORIGIN sample.example.\n$TTL 3600\n@ IN SOA ns1.sample.example. hostmaster.sample.example. 2026121801 10800 3600 604800 300\n@ IN NS ns1.sample.example.\nwww IN A 192.0.2.80'
                             }
@@ -571,7 +571,7 @@ export function ZoneFileImportModal({
                           direction={{ base: 'column', md: 'row' }}
                           gap="2"
                           pb="3"
-                          borderBottom="1px solid #E2E8F0"
+                          borderBottom="1px solid {colors.app.border}"
                         >
                           <HStack gap="2" wrap="wrap">
                             <Badge size="sm" colorPalette="teal" className="mono">
@@ -589,7 +589,7 @@ export function ZoneFileImportModal({
                               </Badge>
                             )}
                             {fileName && (
-                              <Text fontSize="xs" color="#64748B" className="mono">
+                              <Text fontSize="xs" color="app.fg.subtle" className="mono">
                                 ({fileName})
                               </Text>
                             )}
@@ -687,11 +687,11 @@ export function ZoneFileImportModal({
                               type="checkbox"
                               checked={includeSoa}
                               onChange={(e) => setIncludeSoa(e.target.checked)}
-                              style={{ accentColor: '#0F766E' }}
+                              style={{ accentColor: 'var(--chakra-colors-app-accent)' }}
                             />
                             <label
                               htmlFor="zonefile-include-soa"
-                              style={{ fontSize: '13px', color: '#475569', cursor: 'pointer' }}
+                              style={{ fontSize: '13px', color: 'var(--chakra-colors-app-fg-muted)', cursor: 'pointer' }}
                             >
                               SOA レコードも上書きする
                             </label>
@@ -702,8 +702,8 @@ export function ZoneFileImportModal({
                       {/* Collapsible Warnings List */}
                       {preview && preview.warnings.length > 0 && (
                         <Box
-                          border="1px solid #FDE68A"
-                          bg="#FFFBEB"
+                          border="1px solid {colors.app.border.warning}"
+                          bg="app.bg.warning"
                           borderRadius="6px"
                           px="3"
                           py="2"
@@ -715,12 +715,12 @@ export function ZoneFileImportModal({
                             onClick={() => setWarningsExpanded((v) => !v)}
                           >
                             <HStack gap="2">
-                              <AlertTriangle size={14} color="#B45309" />
-                              <Text fontSize="xs" fontWeight="600" color="#92400E">
+                              <AlertTriangle size={14} color="var(--chakra-colors-app-warning)" />
+                              <Text fontSize="xs" fontWeight="600" color="app.warning">
                                 解析時の警告 ({preview.warnings.length} 件)
                               </Text>
                             </HStack>
-                            <Button type="button" size="2xs" variant="ghost" color="#92400E">
+                            <Button type="button" size="2xs" variant="ghost" color="app.warning">
                               {warningsExpanded ? (
                                 <>
                                   閉じる <ChevronUp size={13} />
@@ -736,13 +736,13 @@ export function ZoneFileImportModal({
                             <Box
                               mt="2"
                               pt="2"
-                              borderTop="1px solid #FDE68A"
+                              borderTop="1px solid {colors.app.border.warning}"
                               maxH="130px"
                               overflowY="auto"
                             >
                               <VStack align="stretch" gap="1">
                                 {preview.warnings.map((w, idx) => (
-                                  <Text key={idx} fontSize="xs" color="#78350F" className="mono">
+                                  <Text key={idx} fontSize="xs" color="app.warning" className="mono">
                                     • {w}
                                   </Text>
                                 ))}
@@ -752,7 +752,7 @@ export function ZoneFileImportModal({
                         </Box>
                       )}
 
-                      <Separator borderColor="#E2E8F0" />
+                      <Separator borderColor="app.border" />
 
                       {/* Preview Filter Bar + Type Breakdown Chips */}
                       {preview && (
@@ -764,7 +764,7 @@ export function ZoneFileImportModal({
                               size="2xs"
                               variant={previewType === 'ALL' ? 'solid' : 'outline'}
                               bg={previewType === 'ALL' ? '#0F766E' : undefined}
-                              color={previewType === 'ALL' ? 'white' : '#334155'}
+                              color={previewType === 'ALL' ? 'white' : 'app.fg.secondary'}
                               className="mono"
                               onClick={() => {
                                 setPreviewType('ALL');
@@ -780,7 +780,7 @@ export function ZoneFileImportModal({
                                 size="2xs"
                                 variant={previewType === rtype ? 'solid' : 'outline'}
                                 bg={previewType === rtype ? '#0F766E' : undefined}
-                                color={previewType === rtype ? 'white' : '#334155'}
+                                color={previewType === rtype ? 'white' : 'app.fg.secondary'}
                                 className="mono"
                                 onClick={() => {
                                   setPreviewType(rtype);
@@ -800,7 +800,7 @@ export function ZoneFileImportModal({
                             gap="2"
                           >
                             <HStack gap="2" flex="1" maxW={{ base: 'full', sm: '360px' }}>
-                              <Search size={14} color="#64748B" />
+                              <Search size={14} color="var(--chakra-colors-app-fg-subtle)" />
                               <Input
                                 id="zonefile-preview-search"
                                 size="xs"
@@ -814,7 +814,7 @@ export function ZoneFileImportModal({
                             </HStack>
 
                             <HStack gap="2" justify="flex-end" wrap="wrap">
-                              <Text fontSize="xs" color="#64748B" className="mono">
+                              <Text fontSize="xs" color="app.fg.subtle" className="mono">
                                 {filteredPreviewRRSets.length === 0
                                   ? '0 件'
                                   : `${((safePreviewPage - 1) * previewPageSize + 1).toLocaleString()}–${Math.min(
@@ -845,11 +845,11 @@ export function ZoneFileImportModal({
                             maxH="40vh"
                             overflowY="auto"
                             overflowX="auto"
-                            borderTop="1px solid #E2E8F0"
-                            borderBottom="1px solid #E2E8F0"
+                            borderTop="1px solid {colors.app.border}"
+                            borderBottom="1px solid {colors.app.border}"
                           >
                             <Table.Root size="sm" minW="620px">
-                              <Table.Header position="sticky" top="0" bg="#F8FAFC" zIndex={1}>
+                              <Table.Header position="sticky" top="0" bg="app.bg.subtle" zIndex={1}>
                                 <Table.Row>
                                   <Table.ColumnHeader>Name</Table.ColumnHeader>
                                   <Table.ColumnHeader w="90px">Type</Table.ColumnHeader>
@@ -860,7 +860,7 @@ export function ZoneFileImportModal({
                               <Table.Body>
                                 {pagedPreviewRRSets.length === 0 ? (
                                   <Table.Row>
-                                    <Table.Cell colSpan={4} textAlign="center" py="6" color="#64748B" fontSize="xs">
+                                    <Table.Cell colSpan={4} textAlign="center" py="6" color="app.fg.subtle" fontSize="xs">
                                       条件に一致するレコードがありません。
                                     </Table.Cell>
                                   </Table.Row>
@@ -873,7 +873,7 @@ export function ZoneFileImportModal({
                                         ? rr.records
                                         : rr.records.slice(0, 3);
                                     return (
-                                      <Table.Row key={rowKey} _hover={{ bg: '#F8FAFC' }}>
+                                      <Table.Row key={rowKey} _hover={{ bg: 'app.bg.subtle' }}>
                                         <Table.Cell className="mono" fontSize="xs" fontWeight="600" verticalAlign="top">
                                           {rr.name}
                                         </Table.Cell>
@@ -882,13 +882,13 @@ export function ZoneFileImportModal({
                                             {rr.type}
                                           </Badge>
                                         </Table.Cell>
-                                        <Table.Cell className="mono" fontSize="xs" color="#64748B" verticalAlign="top">
+                                        <Table.Cell className="mono" fontSize="xs" color="app.fg.subtle" verticalAlign="top">
                                           {rr.ttl ?? '—'}
                                         </Table.Cell>
                                         <Table.Cell className="mono" fontSize="xs" wordBreak="break-all">
                                           <VStack align="start" gap="0.5">
                                             {visibleRecords.map((r, rIdx) => (
-                                              <Text key={rIdx} fontSize="xs" color="#0F172A">
+                                              <Text key={rIdx} fontSize="xs" color="app.fg">
                                                 {r.content}
                                               </Text>
                                             ))}
@@ -897,7 +897,7 @@ export function ZoneFileImportModal({
                                                 type="button"
                                                 size="2xs"
                                                 variant="ghost"
-                                                color="#0F766E"
+                                                color="app.accent"
                                                 px="1"
                                                 onClick={() =>
                                                   setExpandedRrKeys((prev) => ({
@@ -924,7 +924,7 @@ export function ZoneFileImportModal({
                           {/* Pagination Controls */}
                           {totalPreviewPages > 1 && (
                             <Flex justify="space-between" align="center" wrap="wrap" gap="2">
-                              <Text fontSize="xs" color="#64748B" className="mono">
+                              <Text fontSize="xs" color="app.fg.subtle" className="mono">
                                 ページ {safePreviewPage} / {totalPreviewPages}
                               </Text>
                               <HStack gap="1.5">
@@ -978,13 +978,13 @@ export function ZoneFileImportModal({
 
               {/* Fixed Footer */}
               <Dialog.Footer
-                borderTop="1px solid #E2E8F0"
+                borderTop="1px solid {colors.app.border}"
                 flexShrink={0}
                 justifyContent="space-between"
                 flexWrap="wrap"
                 gap="2"
               >
-                <Text fontSize="xs" color="#64748B" className="mono" wordBreak="break-all">
+                <Text fontSize="xs" color="app.fg.subtle" className="mono" wordBreak="break-all">
                   {preview
                     ? `${preview.origin} · ${preview.rrsets.length.toLocaleString()} RRsets (${preview.record_count.toLocaleString()} records)`
                     : contentStats.lines > 0

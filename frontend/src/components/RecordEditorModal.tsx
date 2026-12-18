@@ -253,7 +253,7 @@ export function RecordEditorModal({ open, zoneName, initialRRSet, onClose, onSav
               value={entry.value}
               onChange={(e) => updateEntry(idx, { value: e.target.value })}
             />
-            <Text fontSize="11px" color="#64748B" mt="1">
+            <Text fontSize="11px" color="app.fg.subtle" mt="1">
               引用符と 255 バイト超のチャンク分割（DKIM 等）は保存時に自動整形されます。
             </Text>
           </Box>
@@ -741,7 +741,7 @@ export function RecordEditorModal({ open, zoneName, initialRRSet, onClose, onSav
         <Dialog.Backdrop bg="blackAlpha.500" backdropFilter="blur(2px)" />
         <Dialog.Positioner p="3">
           <Dialog.Content
-            bg="white"
+            bg="app.bg"
             borderRadius="xl"
             boxShadow="xl"
             maxW="680px"
@@ -761,7 +761,7 @@ export function RecordEditorModal({ open, zoneName, initialRRSet, onClose, onSav
                 overflow: 'hidden',
               }}
             >
-              <Dialog.Header flexShrink={0} borderBottom="1px solid #E2E8F0">
+              <Dialog.Header flexShrink={0} borderBottom="1px solid {colors.app.border}">
                 <Dialog.Title fontSize="lg" display="flex" alignItems="center" gap="2">
                   {initialRRSet ? 'RRset 編集' : '新規 RRset 追加'}
                   <Badge size="xs" colorPalette="teal" className="mono">
@@ -836,9 +836,9 @@ export function RecordEditorModal({ open, zoneName, initialRRSet, onClose, onSav
                   {RECORD_TYPE_HELP[rtype] && (
                     <Text
                       fontSize="xs"
-                      color="#475569"
-                      bg="#F8FAFC"
-                      borderLeft="3px solid #0F766E"
+                      color="app.fg.muted"
+                      bg="app.bg.subtle"
+                      borderLeft="3px solid {colors.app.accent}"
                       px="3"
                       py="2"
                     >
@@ -855,7 +855,7 @@ export function RecordEditorModal({ open, zoneName, initialRRSet, onClose, onSav
                       wrap="wrap"
                       gap="2"
                     >
-                      <Text fontSize="xs" fontWeight="700" color="#334155">
+                      <Text fontSize="xs" fontWeight="700" color="app.fg.secondary">
                         レコード値 ({rtype})
                       </Text>
                       <HStack gap="2" wrap="wrap">
@@ -865,7 +865,7 @@ export function RecordEditorModal({ open, zoneName, initialRRSet, onClose, onSav
                           size="2xs"
                           variant={rawMode ? 'solid' : 'ghost'}
                           bg={rawMode ? '#334155' : undefined}
-                          color={rawMode ? 'white' : '#475569'}
+                          color={rawMode ? 'white' : 'app.fg.muted'}
                           onClick={handleToggleRawMode}
                         >
                           <Code2 size={12} /> {rawMode ? '構造化入力へ戻る' : 'Raw 直接入力'}
@@ -930,7 +930,7 @@ export function RecordEditorModal({ open, zoneName, initialRRSet, onClose, onSav
                           <Box
                             key={idx}
                             pt={idx > 0 ? '3' : '0'}
-                            borderTop={idx > 0 ? '1px solid #E2E8F0' : 'none'}
+                            borderTop={idx > 0 ? '1px solid {colors.app.border}' : 'none'}
                             w="full"
                             minW="0"
                           >
@@ -950,7 +950,7 @@ export function RecordEditorModal({ open, zoneName, initialRRSet, onClose, onSav
                                 {livePreview && (
                                   <Text
                                     fontSize="11px"
-                                    color="#64748B"
+                                    color="app.fg.subtle"
                                     className="mono"
                                     wordBreak="break-all"
                                   >
@@ -1006,7 +1006,7 @@ export function RecordEditorModal({ open, zoneName, initialRRSet, onClose, onSav
                 gap="2"
                 flexShrink={0}
                 flexWrap="wrap"
-                borderTop="1px solid #E2E8F0"
+                borderTop="1px solid {colors.app.border}"
               >
                 <Button type="button" size="sm" variant="outline" onClick={onClose} disabled={saving}>
                   キャンセル

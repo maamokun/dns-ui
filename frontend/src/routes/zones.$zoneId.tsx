@@ -1,5 +1,7 @@
-import { useCallback, useEffect, useState } from 'react';
+import { useEffect, useState } from 'react';
 import { createFileRoute, Link, useNavigate } from '@tanstack/react-router';
+import { toast } from 'sonner';
+import useSWR from 'swr';
 import {
   Alert,
   Badge,
@@ -28,7 +30,6 @@ import {
   Info,
   Layers,
   Plus,
-  RefreshCw,
   Save,
   Shield,
   Trash2,
@@ -49,6 +50,8 @@ import {
   ZoneMetadata,
 } from '../api/client';
 import { useAuth } from '../context/AuthContext';
+import { orFallback, toastOnError } from '../api/swr';
+import { RefreshButton } from '../components/RefreshButton';
 import { RecordEditorModal } from '../components/RecordEditorModal';
 import { ZoneFileImportModal } from '../components/ZoneFileImportModal';
 
@@ -61,19 +64,39 @@ function ZoneDetailPage() {
   const { selectedServerId, session } = useAuth();
   const navigate = useNavigate();
 
-  const [zone, setZone] = useState<Zone | null>(null);
-  const [metadata, setMetadata] = useState<ZoneMetadata[]>([]);
-  const [metadataError, setMetadataError] = useState<string | null>(null);
-  const [cryptokeys, setCryptokeys] = useState<Cryptokey[]>([]);
-  const [tsigKeys, setTsigKeys] = useState<TsigKey[]>([]);
-  const [policyGroups, setPolicyGroups] = useState<TransferPolicyGroupDto[]>([]);
+  const base = selectedServerId
+    ? `/servers/${selectedServerId}/zones/${encodeURIComponent(zoneId)}`
+    : null;
+  const zoneQ = useSWR<Zone>(base, toastOnError('ゾーン情報の取得に失敗しました。', 'load-zone'));
+  const metaQ = useSWR<ZoneMetadata[]>(base && `${base}/metadata`);
+  const cryptokeysQ = useSWR(base && `${base}/cryptokeys`, orFallback<Cryptokey[]>([]));
+  const tsigKeysQ = useSWR(
+    selectedServerId ? `/servers/${selectedServerId}/tsigkeys` : null,
+    orFallback<TsigKey[]>([])
+  );
+  const groupsQ = useSWR(
+    selectedServerId ? `/servers/${selectedServerId}/transfer-policy-groups` : null,
+    orFallback<TransferPolicyGroupDto[]>([])
+  );
+  const exportQ = useSWR(base && `${base}/export`, orFallback({ zone: '' }));
+  const queries = [zoneQ, metaQ, cryptokeysQ, tsigKeysQ, groupsQ, exportQ];
+
+  const zone = zoneQ.data ?? null;
+  const metadata = metaQ.data ?? [];
+  const metadataError = metaQ.error
+    ? metaQ.error instanceof ApiError
+      ? metaQ.error.message
+      : 'メタデータの取得に失敗しました。'
+    : null;
+  const cryptokeys = cryptokeysQ.data ?? [];
+  const tsigKeys = tsigKeysQ.data ?? [];
+  const policyGroups = groupsQ.data ?? [];
+  const bindExport = exportQ.data?.zone ?? '';
+  const refreshing = queries.some((q) => q.isValidating);
+  const loadAll = () => Promise.all(queries.map((q) => q.mutate()));
+
   const [selectedGroupId, setSelectedGroupId] = useState('');
   const [applyingGroup, setApplyingGroup] = useState(false);
-  const [bindExport, setBindExport] = useState<string>('');
-  const [loading, setLoading] = useState(true);
-  const [error, setError] = useState<string | null>(null);
-  const [notice, setNotice] = useState<string | null>(null);
-
   const [rrFilter, setRrFilter] = useState('');
   const [typeFilter, setTypeFilter] = useState('ALL');
   const [rrPage, setRrPage] = useState(1);
@@ -97,75 +120,34 @@ function ZoneDetailPage() {
   const canWrite = session?.user.role === 'admin' || session?.user.role === 'operator';
   const isSecondary = zone?.kind === 'Slave' || zone?.kind === 'Consumer';
 
-  const loadAll = useCallback(async () => {
-    if (!selectedServerId) return;
-    setLoading(true);
-    setError(null);
-    setMetadataError(null);
-    try {
-      const encZone = encodeURIComponent(zoneId);
-      const [z, metaRes, ckeys, tkeys, groups, exp] = await Promise.all([
-        apiFetch<Zone>(`/servers/${selectedServerId}/zones/${encZone}`),
-        apiFetch<ZoneMetadata[]>(`/servers/${selectedServerId}/zones/${encZone}/metadata`)
-          .then((data) => ({ data, err: null as string | null }))
-          .catch((e) => ({
-            data: [] as ZoneMetadata[],
-            err: e instanceof ApiError ? e.message : 'メタデータの取得に失敗しました。',
-          })),
-        apiFetch<Cryptokey[]>(`/servers/${selectedServerId}/zones/${encZone}/cryptokeys`).catch(
-          () => []
-        ),
-        apiFetch<TsigKey[]>(`/servers/${selectedServerId}/tsigkeys`).catch(() => []),
-        apiFetch<TransferPolicyGroupDto[]>(
-          `/servers/${selectedServerId}/transfer-policy-groups`
-        ).catch(() => []),
-        apiFetch<{ zone: string }>(`/servers/${selectedServerId}/zones/${encZone}/export`).catch(
-          () => ({ zone: '' })
-        ),
-      ]);
-      setZone(z);
-      setMetadata(metaRes.data);
-      setMetadataError(metaRes.err);
-      setCryptokeys(ckeys);
-      setTsigKeys(tkeys);
-      setPolicyGroups(groups);
-      setBindExport(exp.zone);
-
-      const getMeta = (k: string) => metaRes.data.find((m) => m.kind === k)?.metadata ?? [];
-
-      // Primary/Master outbound transfer settings
-      setAllowAxfrFrom(getMeta('ALLOW-AXFR-FROM').join('\n'));
-      const tsigAllow =
-        z.master_tsig_key_ids && z.master_tsig_key_ids.length > 0
-          ? z.master_tsig_key_ids
-          : getMeta('TSIG-ALLOW-AXFR');
-      setMasterTsigKeys(Array.from(new Set(tsigAllow.map((s) => s.trim()).filter(Boolean))));
-      setAlsoNotify(getMeta('ALSO-NOTIFY').join('\n'));
-
-      // Secondary/Slave incoming transfer settings
-      setIxfrEnabled(getMeta('IXFR')[0] === '1');
-      const slaveTsig =
-        z.slave_tsig_key_ids && z.slave_tsig_key_ids.length > 0
-          ? z.slave_tsig_key_ids[0]
-          : getMeta('AXFR-MASTER-TSIG')[0] || '';
-      setSlaveTsigKey(slaveTsig);
-      setAxfrSource(getMeta('AXFR-SOURCE')[0] || '');
-    } catch (err) {
-      setError(err instanceof ApiError ? err.message : 'ゾーン情報の取得に失敗しました。');
-    } finally {
-      setLoading(false);
-    }
-  }, [selectedServerId, zoneId]);
-
+  // Seed the transfer policy form whenever the fetched zone or metadata changes.
   useEffect(() => {
-    void loadAll();
-  }, [loadAll]);
+    const z = zoneQ.data;
+    if (!z) return;
+    const getMeta = (k: string) => (metaQ.data ?? []).find((m) => m.kind === k)?.metadata ?? [];
+
+    // Primary/Master outbound transfer settings
+    setAllowAxfrFrom(getMeta('ALLOW-AXFR-FROM').join('\n'));
+    const tsigAllow =
+      z.master_tsig_key_ids && z.master_tsig_key_ids.length > 0
+        ? z.master_tsig_key_ids
+        : getMeta('TSIG-ALLOW-AXFR');
+    setMasterTsigKeys(Array.from(new Set(tsigAllow.map((s) => s.trim()).filter(Boolean))));
+    setAlsoNotify(getMeta('ALSO-NOTIFY').join('\n'));
+
+    // Secondary/Slave incoming transfer settings
+    setIxfrEnabled(getMeta('IXFR')[0] === '1');
+    const slaveTsig =
+      z.slave_tsig_key_ids && z.slave_tsig_key_ids.length > 0
+        ? z.slave_tsig_key_ids[0]
+        : getMeta('AXFR-MASTER-TSIG')[0] || '';
+    setSlaveTsigKey(slaveTsig);
+    setAxfrSource(getMeta('AXFR-SOURCE')[0] || '');
+  }, [zoneQ.data, metaQ.data]);
 
   const handleApplyPolicyGroup = async () => {
     if (!selectedServerId || !selectedGroupId || !zone) return;
     setApplyingGroup(true);
-    setError(null);
-    setNotice(null);
     try {
       const res = await apiFetch<TransferPolicyApplyResult>(
         `/servers/${selectedServerId}/transfer-policy-groups/${selectedGroupId}/apply`,
@@ -179,14 +161,14 @@ function ZoneDetailPage() {
       );
       if (res.failed > 0) {
         const firstErr = res.results.find((r) => !r.ok)?.error || '適用に失敗しました。';
-        setError(`グループ "${res.group_name}" の適用に失敗しました: ${firstErr}`);
+        toast.error(`グループ "${res.group_name}" の適用に失敗しました: ${firstErr}`);
       } else {
-        setNotice(`グループ "${res.group_name}" に所属させ、転送ポリシーを反映しました。`);
+        toast.success(`グループ "${res.group_name}" に所属させ、転送ポリシーを反映しました。`);
         setSelectedGroupId('');
       }
       await loadAll();
     } catch (err) {
-      setError(err instanceof ApiError ? err.message : 'グループの適用に失敗しました。');
+      toast.error(err instanceof ApiError ? err.message : 'グループの適用に失敗しました。');
     } finally {
       setApplyingGroup(false);
     }
@@ -194,17 +176,15 @@ function ZoneDetailPage() {
 
   const handleLeavePolicyGroup = async (group: TransferPolicyGroupDto) => {
     if (!selectedServerId || !zone) return;
-    setError(null);
-    setNotice(null);
     try {
       await apiFetch(
         `/servers/${selectedServerId}/transfer-policy-groups/${group.id}/zones/${encodeURIComponent(zone.id || zone.name)}`,
         { method: 'DELETE' }
       );
-      setNotice(`グループ "${group.name}" からの所属を解除しました（現在のゾーン設定は維持されます）。`);
+      toast.success(`グループ "${group.name}" からの所属を解除しました（現在のゾーン設定は維持されます）。`);
       await loadAll();
     } catch (err) {
-      setError(err instanceof ApiError ? err.message : 'グループ所属の解除に失敗しました。');
+      toast.error(err instanceof ApiError ? err.message : 'グループ所属の解除に失敗しました。');
     }
   };
 
@@ -216,14 +196,12 @@ function ZoneDetailPage() {
         body: JSON.stringify({ rrsets: [rrset] }),
       }
     );
-    setNotice(`RRset (${rrset.name} ${rrset.type}) を更新しました。`);
+    toast.success(`RRset (${rrset.name} ${rrset.type}) を更新しました。`);
     await loadAll();
   };
 
   const handleDeleteRRSet = async (rrset: RRSet) => {
     if (!window.confirm(`${rrset.name} (${rrset.type}) を削除しますか？`)) return;
-    setError(null);
-    setNotice(null);
     try {
       await apiFetch(
         `/servers/${selectedServerId}/zones/${encodeURIComponent(zoneId)}/rrsets`,
@@ -234,25 +212,23 @@ function ZoneDetailPage() {
           }),
         }
       );
-      setNotice(`RRset (${rrset.name} ${rrset.type}) を削除しました。`);
+      toast.success(`RRset (${rrset.name} ${rrset.type}) を削除しました。`);
       await loadAll();
     } catch (err) {
-      setError(err instanceof ApiError ? err.message : '削除に失敗しました。');
+      toast.error(err instanceof ApiError ? err.message : '削除に失敗しました。');
     }
   };
 
   const handleZoneAction = async (action: 'notify' | 'rectify' | 'axfr-retrieve') => {
-    setError(null);
-    setNotice(null);
     try {
       const res = await apiFetch<{ result: string }>(
         `/servers/${selectedServerId}/zones/${encodeURIComponent(zoneId)}/${action}`,
         { method: 'PUT' }
       );
-      setNotice(`${action.toUpperCase()}: ${res.result}`);
+      toast.success(`${action.toUpperCase()}: ${res.result}`);
       await loadAll();
     } catch (err) {
-      setError(err instanceof ApiError ? err.message : `${action} に失敗しました。`);
+      toast.error(err instanceof ApiError ? err.message : `${action} に失敗しました。`);
     }
   };
 
@@ -264,8 +240,6 @@ function ZoneDetailPage() {
    */
   const handleSaveTransferPolicy = async () => {
     setSavingMeta(true);
-    setError(null);
-    setNotice(null);
     try {
       const encZone = encodeURIComponent(zoneId);
       const parseLines = (v: string) =>
@@ -308,18 +282,16 @@ function ZoneDetailPage() {
         ]);
       }
 
-      setNotice('PowerDNS v5.1.x ゾーン転送ポリシーを保存しました。');
+      toast.success('PowerDNS v5.1.x ゾーン転送ポリシーを保存しました。');
       await loadAll();
     } catch (err) {
-      setError(err instanceof ApiError ? err.message : '転送ポリシーの保存に失敗しました。');
+      toast.error(err instanceof ApiError ? err.message : '転送ポリシーの保存に失敗しました。');
     } finally {
       setSavingMeta(false);
     }
   };
 
   const handleAddCryptokey = async () => {
-    setError(null);
-    setNotice(null);
     try {
       await apiFetch(
         `/servers/${selectedServerId}/zones/${encodeURIComponent(zoneId)}/cryptokeys`,
@@ -332,25 +304,24 @@ function ZoneDetailPage() {
           }),
         }
       );
-      setNotice('DNSSEC CSK (ECDSAP256SHA256) を追加しました。');
+      toast.success('DNSSEC CSK (ECDSAP256SHA256) を追加しました。');
       await loadAll();
     } catch (err) {
-      setError(err instanceof ApiError ? err.message : 'Cryptokey の作成に失敗しました。');
+      toast.error(err instanceof ApiError ? err.message : 'Cryptokey の作成に失敗しました。');
     }
   };
 
   const handleDeleteCryptokey = async (keyId: number) => {
     if (!window.confirm(`Cryptokey #${keyId} を削除しますか？`)) return;
-    setError(null);
     try {
       await apiFetch(
         `/servers/${selectedServerId}/zones/${encodeURIComponent(zoneId)}/cryptokeys/${keyId}`,
         { method: 'DELETE' }
       );
-      setNotice(`Cryptokey #${keyId} を削除しました。`);
+      toast.success(`Cryptokey #${keyId} を削除しました。`);
       await loadAll();
     } catch (err) {
-      setError(err instanceof ApiError ? err.message : 'Cryptokey の削除に失敗しました。');
+      toast.error(err instanceof ApiError ? err.message : 'Cryptokey の削除に失敗しました。');
     }
   };
 
@@ -364,8 +335,8 @@ function ZoneDetailPage() {
     URL.revokeObjectURL(url);
   };
 
-  if (loading && !zone) {
-    return <Spinner size="lg" color="#0F766E" />;
+  if (!zone && zoneQ.isLoading) {
+    return <Spinner size="lg" color="app.accent" />;
   }
 
   const allTypes = Array.from(new Set((zone?.rrsets || []).map((r) => r.type))).sort();
@@ -400,7 +371,7 @@ function ZoneDetailPage() {
             <Link
               to="/zones"
               style={{
-                color: '#64748B',
+                color: 'var(--chakra-colors-app-fg-subtle)',
                 display: 'inline-flex',
                 alignItems: 'center',
                 gap: 4,
@@ -411,7 +382,7 @@ function ZoneDetailPage() {
             </Link>
           </HStack>
           <HStack gap="2.5" wrap="wrap">
-            <Heading as="h1" size={{ base: 'lg', md: 'xl' }} className="mono" color="#0F172A" wordBreak="break-all">
+            <Heading as="h1" size={{ base: 'lg', md: 'xl' }} className="mono" color="app.fg" wordBreak="break-all">
               {zone?.name || zoneId}
             </Heading>
             {zone && (
@@ -426,7 +397,7 @@ function ZoneDetailPage() {
             )}
           </HStack>
           {zone && (
-            <Text fontSize="xs" color="#64748B" className="mono" mt="1" wordBreak="break-word">
+            <Text fontSize="xs" color="app.fg.subtle" className="mono" mt="1" wordBreak="break-word">
               Serial: {zone.serial} / Notified: {zone.notified_serial} / SOA-EDIT-API:{' '}
               {zone.soa_edit_api || 'DEFAULT'}
             </Text>
@@ -464,29 +435,14 @@ function ZoneDetailPage() {
               )}
             </>
           )}
-          <Button size="sm" variant="ghost" onClick={loadAll} loading={loading}>
-            <RefreshCw size={14} />
-          </Button>
+          <RefreshButton onClick={() => void loadAll()} loading={refreshing} />
         </HStack>
       </Flex>
-
-      {error && (
-        <Alert.Root status="error">
-          <Alert.Indicator />
-          <Alert.Title wordBreak="break-word">{error}</Alert.Title>
-        </Alert.Root>
-      )}
-      {notice && (
-        <Alert.Root status="success">
-          <Alert.Indicator />
-          <Alert.Title wordBreak="break-word">{notice}</Alert.Title>
-        </Alert.Root>
-      )}
 
       {/* Responsive horizontally-scrollable underline tabs */}
       <Tabs.Root defaultValue="records" variant="line" w="full" minW="0">
         <Tabs.List
-          borderBottom="1px solid #E2E8F0"
+          borderBottom="1px solid {colors.app.border}"
           overflowX="auto"
           overflowY="hidden"
           whiteSpace="nowrap"
@@ -599,7 +555,7 @@ function ZoneDetailPage() {
                 </Table.Header>
                 <Table.Body>
                   {pagedRRSets.map((rr) => (
-                    <Table.Row key={`${rr.name}-${rr.type}`} _hover={{ bg: '#F8FAFC' }}>
+                    <Table.Row key={`${rr.name}-${rr.type}`} _hover={{ bg: 'app.bg.subtle' }}>
                       <Table.Cell className="mono" fontSize="xs" fontWeight="600">
                         {rr.name}
                       </Table.Cell>
@@ -612,7 +568,7 @@ function ZoneDetailPage() {
                           {rr.type}
                         </Badge>
                       </Table.Cell>
-                      <Table.Cell className="mono" fontSize="xs" color="#64748B">
+                      <Table.Cell className="mono" fontSize="xs" color="app.fg.subtle">
                         {rr.ttl ?? '—'}
                       </Table.Cell>
                       <Table.Cell>
@@ -622,7 +578,7 @@ function ZoneDetailPage() {
                               <Text
                                 className="mono"
                                 fontSize="xs"
-                                color={rec.disabled ? '#94A3B8' : '#0F172A'}
+                                color={rec.disabled ? 'app.fg.faint' : 'app.fg'}
                                 textDecoration={rec.disabled ? 'line-through' : 'none'}
                                 wordBreak="break-all"
                               >
@@ -636,7 +592,7 @@ function ZoneDetailPage() {
                             </HStack>
                           ))}
                           {rr.comments && rr.comments.length > 0 && (
-                            <Text fontSize="11px" color="#64748B">
+                            <Text fontSize="11px" color="app.fg.subtle">
                               Note: {rr.comments[0].content}
                             </Text>
                           )}
@@ -678,13 +634,13 @@ function ZoneDetailPage() {
               <Flex
                 mt="3"
                 pt="3"
-                borderTop="1px solid #E2E8F0"
+                borderTop="1px solid {colors.app.border}"
                 justify="space-between"
                 align="center"
                 wrap="wrap"
                 gap="2"
               >
-                <Text fontSize="xs" color="#64748B" className="mono">
+                <Text fontSize="xs" color="app.fg.subtle" className="mono">
                   {(safeRrPage - 1) * rrPageSize + 1}–
                   {Math.min(safeRrPage * rrPageSize, filteredRRSets.length)} /{' '}
                   {filteredRRSets.length} RRsets
@@ -713,7 +669,7 @@ function ZoneDetailPage() {
                   >
                     前へ
                   </Button>
-                  <Text fontSize="xs" color="#334155" className="mono">
+                  <Text fontSize="xs" color="app.fg.secondary" className="mono">
                     {safeRrPage} / {totalRrPages}
                   </Text>
                   <Button
@@ -751,8 +707,8 @@ function ZoneDetailPage() {
                   <Box
                     py="3"
                     px="4"
-                    bg="#F8FAFC"
-                    border="1px solid #E2E8F0"
+                    bg="app.bg.subtle"
+                    border="1px solid {colors.app.border}"
                     borderRadius="6px"
                     w="full"
                     minW="0"
@@ -765,8 +721,8 @@ function ZoneDetailPage() {
                     >
                       <VStack align="start" gap="1.5" minW="0">
                         <HStack gap="2" wrap="wrap">
-                          <Layers size={14} color="#0F766E" />
-                          <Text fontSize="xs" fontWeight="700" color="#0F172A">
+                          <Layers size={14} color="var(--chakra-colors-app-accent)" />
+                          <Text fontSize="xs" fontWeight="700" color="app.fg">
                             転送ポリシーグループ
                           </Text>
                           {memberGroups.length === 0 ? (
@@ -780,8 +736,8 @@ function ZoneDetailPage() {
                                 gap="1"
                                 px="2"
                                 py="0.5"
-                                bg="#E6F4F1"
-                                color="#0F766E"
+                                bg="app.bg.accent"
+                                color="app.accent"
                                 borderRadius="4px"
                                 fontSize="xs"
                                 fontWeight="600"
@@ -799,7 +755,7 @@ function ZoneDetailPage() {
                                       background: 'none',
                                       border: 'none',
                                       padding: 0,
-                                      color: '#0F766E',
+                                      color: 'var(--chakra-colors-app-accent)',
                                     }}
                                   >
                                     <X size={12} />
@@ -809,7 +765,7 @@ function ZoneDetailPage() {
                             ))
                           )}
                         </HStack>
-                        <Text fontSize="11px" color="#64748B">
+                        <Text fontSize="11px" color="app.fg.subtle">
                           グループを使うと複数ゾーンの転送ポリシーを一括更新できます。
                         </Text>
                       </VStack>
@@ -851,7 +807,7 @@ function ZoneDetailPage() {
                         <Link
                           to="/zones"
                           search={{ tab: 'groups' }}
-                          style={{ fontSize: '12px', color: '#0F766E', fontWeight: 600 }}
+                          style={{ fontSize: '12px', color: 'var(--chakra-colors-app-accent)', fontWeight: 600 }}
                         >
                           グループ管理 →
                         </Link>
@@ -863,14 +819,14 @@ function ZoneDetailPage() {
 
               {isSecondary ? (
                 <>
-                  <Text fontSize="sm" color="#475569">
+                  <Text fontSize="sm" color="app.fg.muted">
                     Secondary ({zone?.kind}) ゾーンがプライマリからゾーン転送 (AXFR / IXFR) を取得する際の設定（PowerDNS v5.1.x API 準拠）です。
                   </Text>
 
                   <HStack
                     py="3.5"
-                    borderTop="1px solid #E2E8F0"
-                    borderBottom="1px solid #E2E8F0"
+                    borderTop="1px solid {colors.app.border}"
+                    borderBottom="1px solid {colors.app.border}"
                     justify="space-between"
                     wrap="wrap"
                     gap="3"
@@ -883,13 +839,13 @@ function ZoneDetailPage() {
                         checked={ixfrEnabled}
                         disabled={!canWrite}
                         onChange={(e) => setIxfrEnabled(e.target.checked)}
-                        style={{ width: '16px', height: '16px', accentColor: '#0F766E' }}
+                        style={{ width: '16px', height: '16px', accentColor: 'var(--chakra-colors-app-accent)' }}
                       />
                       <label htmlFor="ixfr-enabled-checkbox" style={{ cursor: 'pointer' }}>
-                        <Text fontWeight="600" fontSize="sm" color="#0F172A">
+                        <Text fontWeight="600" fontSize="sm" color="app.fg">
                           IXFR（増分ゾーン転送）での取得を有効化
                         </Text>
-                        <Text fontSize="xs" color="#64748B">
+                        <Text fontSize="xs" color="app.fg.subtle">
                           オンで <code className="mono">IXFR=1</code> を設定、オフでメタデータを削除します
                         </Text>
                       </label>
@@ -907,12 +863,12 @@ function ZoneDetailPage() {
                         </Text>
                         <Link
                           to="/tsig"
-                          style={{ fontSize: '12px', color: '#0F766E', fontWeight: 500 }}
+                          style={{ fontSize: '12px', color: 'var(--chakra-colors-app-accent)', fontWeight: 500 }}
                         >
                           TSIG 鍵管理 →
                         </Link>
                       </Flex>
-                      <Text fontSize="xs" color="#64748B" mb="2">
+                      <Text fontSize="xs" color="app.fg.subtle" mb="2">
                         PowerDNS v5.1.x では <code className="mono">PUT /zones/{'{zone_id}'}</code> の{' '}
                         <code className="mono">slave_tsig_key_ids</code> 経由で安全に更新されます。
                       </Text>
@@ -948,7 +904,7 @@ function ZoneDetailPage() {
                       <Text fontSize="sm" fontWeight="600" mb="1">
                         AXFR-SOURCE (AXFR / IXFR 送信元 IP アドレス)
                       </Text>
-                      <Text fontSize="xs" color="#64748B" mb="2">
+                      <Text fontSize="xs" color="app.fg.subtle" mb="2">
                         セカンダリがプライマリへ接続する際のバインド元 IP を指定します（空欄時は OS 既定）。
                       </Text>
                       <Input
@@ -972,7 +928,7 @@ function ZoneDetailPage() {
                     gap="2"
                     w="full"
                   >
-                    <Text fontSize="sm" color="#475569">
+                    <Text fontSize="sm" color="app.fg.muted">
                       Primary / Native ({zone?.kind}) ゾーンからの外向き AXFR 許可・TSIG 認証・NOTIFY 通知先を設定します（PowerDNS v5.1.x 準拠）。
                     </Text>
                   </Flex>
@@ -980,10 +936,10 @@ function ZoneDetailPage() {
                   <Box
                     py="3"
                     px="4"
-                    bg="#F8FAFC"
-                    borderLeft="3px solid #0F766E"
+                    bg="app.bg.subtle"
+                    borderLeft="3px solid {colors.app.accent}"
                     fontSize="xs"
-                    color="#475569"
+                    color="app.fg.muted"
                     w="full"
                   >
                     PowerDNS Authoritative v5.1.x では、Primary (Master) ゾーンからの配信は AXFR を使用します（
@@ -1003,7 +959,7 @@ function ZoneDetailPage() {
                           </Badge>
                         )}
                       </HStack>
-                      <Text fontSize="xs" color="#64748B" mb="2">
+                      <Text fontSize="xs" color="app.fg.subtle" mb="2">
                         許可する IPv4/IPv6 CIDR または <code className="mono">AUTO-NS</code> を 1 行ずつ指定します。
                       </Text>
                       <Textarea
@@ -1029,7 +985,7 @@ function ZoneDetailPage() {
                           </Badge>
                         )}
                       </HStack>
-                      <Text fontSize="xs" color="#64748B" mb="2">
+                      <Text fontSize="xs" color="app.fg.subtle" mb="2">
                         ゾーン更新時に NS レコード以外へ追加で NOTIFY を送信するアドレスを指定します。
                       </Text>
                       <Textarea
@@ -1066,7 +1022,7 @@ function ZoneDetailPage() {
                             type="button"
                             size="2xs"
                             variant="ghost"
-                            color="#64748B"
+                            color="app.fg.subtle"
                             onClick={() => setMasterTsigKeys([])}
                           >
                             選択をすべて解除
@@ -1074,13 +1030,13 @@ function ZoneDetailPage() {
                         )}
                         <Link
                           to="/tsig"
-                          style={{ fontSize: '12px', color: '#0F766E', fontWeight: 500 }}
+                          style={{ fontSize: '12px', color: 'var(--chakra-colors-app-accent)', fontWeight: 500 }}
                         >
                           TSIG 鍵管理 →
                         </Link>
                       </HStack>
                     </Flex>
-                    <Text fontSize="xs" color="#64748B" mb="2.5">
+                    <Text fontSize="xs" color="app.fg.subtle" mb="2.5">
                       登録済みの TSIG 鍵から選択してください（PowerDNS v5.1.x API の{' '}
                       <code className="mono">master_tsig_key_ids</code> を通じて更新します）。
                     </Text>
@@ -1102,16 +1058,16 @@ function ZoneDetailPage() {
                           <Box
                             py="3"
                             px="4"
-                            border="1px dashed #CBD5E1"
+                            border="1px dashed {colors.app.border.strong}"
                             borderRadius="6px"
-                            bg="#F8FAFC"
+                            bg="app.bg.subtle"
                           >
-                            <Text fontSize="xs" color="#64748B">
+                            <Text fontSize="xs" color="app.fg.subtle">
                               この PowerDNS サーバには TSIG 鍵が登録されていません。
                               <Link
                                 to="/tsig"
                                 style={{
-                                  color: '#0F766E',
+                                  color: 'var(--chakra-colors-app-accent)',
                                   fontWeight: 600,
                                   marginLeft: '6px',
                                 }}
@@ -1148,12 +1104,12 @@ function ZoneDetailPage() {
                                 py="2.5"
                                 borderRadius="6px"
                                 border="1px solid"
-                                borderColor={checked ? '#0F766E' : '#E2E8F0'}
-                                bg={checked ? '#F0FDFA' : '#FFFFFF'}
+                                borderColor={checked ? 'app.accent' : 'app.border'}
+                                bg={checked ? 'app.bg.accent' : 'app.bg'}
                                 cursor={canWrite ? 'pointer' : 'not-allowed'}
                                 opacity={canWrite ? 1 : 0.7}
                                 transition="all 0.12s ease"
-                                _hover={canWrite ? { borderColor: '#0F766E' } : undefined}
+                                _hover={canWrite ? { borderColor: 'app.accent' } : undefined}
                               >
                                 <HStack gap="2.5" minW="0">
                                   <input
@@ -1164,7 +1120,7 @@ function ZoneDetailPage() {
                                     style={{
                                       width: '15px',
                                       height: '15px',
-                                      accentColor: '#0F766E',
+                                      accentColor: 'var(--chakra-colors-app-accent)',
                                       flexShrink: 0,
                                     }}
                                   />
@@ -1172,7 +1128,7 @@ function ZoneDetailPage() {
                                     className="mono"
                                     fontSize="xs"
                                     fontWeight="600"
-                                    color="#0F172A"
+                                    color="app.fg"
                                     truncate
                                   >
                                     {k.name}
@@ -1195,8 +1151,8 @@ function ZoneDetailPage() {
                               px="3"
                               py="2.5"
                               borderRadius="6px"
-                              border="1px solid #F59E0B"
-                              bg="#FFFBEB"
+                              border="1px solid {colors.app.border.warning}"
+                              bg="app.bg.warning"
                               cursor={canWrite ? 'pointer' : 'not-allowed'}
                             >
                               <HStack gap="2.5" minW="0">
@@ -1208,7 +1164,7 @@ function ZoneDetailPage() {
                                   style={{
                                     width: '15px',
                                     height: '15px',
-                                    accentColor: '#B45309',
+                                    accentColor: 'var(--chakra-colors-app-warning)',
                                     flexShrink: 0,
                                   }}
                                 />
@@ -1216,7 +1172,7 @@ function ZoneDetailPage() {
                                   className="mono"
                                   fontSize="xs"
                                   fontWeight="600"
-                                  color="#78350F"
+                                  color="app.warning"
                                   truncate
                                 >
                                   {keyId}
@@ -1250,12 +1206,12 @@ function ZoneDetailPage() {
                 </Flex>
               )}
 
-              <Box pt="4" borderTop="1px solid #E2E8F0" w="full">
-                <Text fontSize="xs" fontWeight="600" color="#64748B" mb="2.5">
+              <Box pt="4" borderTop="1px solid {colors.app.border}" w="full">
+                <Text fontSize="xs" fontWeight="600" color="app.fg.subtle" mb="2.5">
                   PowerDNS 上の現在の全メタデータ ({metadata.length})
                 </Text>
                 {metadata.length === 0 ? (
-                  <Text fontSize="xs" color="#94A3B8">
+                  <Text fontSize="xs" color="app.fg.faint">
                     設定されているドメインメタデータはありません。
                   </Text>
                 ) : (
@@ -1275,7 +1231,7 @@ function ZoneDetailPage() {
                                 {m.kind}
                               </Badge>
                             </Table.Cell>
-                            <Table.Cell className="mono" fontSize="xs" color="#334155" wordBreak="break-all">
+                            <Table.Cell className="mono" fontSize="xs" color="app.fg.secondary" wordBreak="break-all">
                               {m.metadata.join(', ') || '(empty)'}
                             </Table.Cell>
                           </Table.Row>
@@ -1297,7 +1253,7 @@ function ZoneDetailPage() {
               mb="4"
               gap="2"
             >
-              <Text fontSize="sm" color="#475569">
+              <Text fontSize="sm" color="app.fg.muted">
                 ゾーンの DNSSEC 署名鍵 (CSK / KSK / ZSK) と親ゾーン登録用 DS レコード
               </Text>
               {canWrite && (
@@ -1307,7 +1263,7 @@ function ZoneDetailPage() {
               )}
             </Flex>
             {cryptokeys.length === 0 ? (
-              <Text fontSize="sm" color="#64748B" py="4">
+              <Text fontSize="sm" color="app.fg.subtle" py="4">
                 DNSSEC Cryptokey は設定されていません。
               </Text>
             ) : (
@@ -1368,7 +1324,7 @@ function ZoneDetailPage() {
               mb="3"
               gap="2"
             >
-              <Text fontSize="sm" color="#475569">
+              <Text fontSize="sm" color="app.fg.muted">
                 PowerDNS API による BIND ゾーンファイル形式エクスポート
               </Text>
               <HStack gap="2">
@@ -1384,13 +1340,13 @@ function ZoneDetailPage() {
                 </Button>
               </HStack>
             </Flex>
-            <Separator borderColor="#E2E8F0" mb="3" />
+            <Separator borderColor="app.border" mb="3" />
             <Textarea
               readOnly
               className="mono"
               fontSize="xs"
               rows={16}
-              bg="#F8FAFC"
+              bg="app.bg.subtle"
               value={bindExport}
             />
           </Tabs.Content>
@@ -1412,7 +1368,7 @@ function ZoneDetailPage() {
           existingZoneName={zone?.name || zoneId}
           onClose={() => setImportOpen(false)}
           onImported={async (res: ZoneBindImportResponse) => {
-            setNotice(
+            toast.success(
               `${res.zone.name} にゾーンファイルを取り込みました (${res.imported_rrsets} RRsets / ${res.imported_records} records)。`
             );
             await loadAll();

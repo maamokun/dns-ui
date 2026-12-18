@@ -1,7 +1,8 @@
-import { useCallback, useEffect, useMemo, useState } from 'react';
+import { useMemo, useState } from 'react';
 import { createFileRoute, Link, useNavigate } from '@tanstack/react-router';
+import { toast } from 'sonner';
+import useSWR from 'swr';
 import {
-  Alert,
   Badge,
   Box,
   Button,
@@ -16,7 +17,7 @@ import {
   Text,
   VStack,
 } from '@chakra-ui/react';
-import { Bell, Download, Layers, Plus, RefreshCw, Trash2, Upload } from 'lucide-react';
+import { Bell, Download, Layers, Plus, Trash2, Upload } from 'lucide-react';
 import {
   apiFetch,
   ApiError,
@@ -26,6 +27,8 @@ import {
   ZoneBindImportResponse,
 } from '../api/client';
 import { useAuth } from '../context/AuthContext';
+import { orFallback, toastOnError } from '../api/swr';
+import { RefreshButton } from '../components/RefreshButton';
 import { CreateZoneModal } from '../components/CreateZoneModal';
 import { ZoneFileImportModal } from '../components/ZoneFileImportModal';
 import { TransferPolicyGroupsPanel } from '../components/TransferPolicyGroupsPanel';
@@ -41,45 +44,33 @@ function ZonesPage() {
   const { tab: initialTab } = Route.useSearch();
   const navigate = useNavigate();
   const { selectedServerId, session } = useAuth();
-  const [zones, setZones] = useState<Zone[]>([]);
-  const [policyGroups, setPolicyGroups] = useState<TransferPolicyGroupDto[]>([]);
-  const [tsigKeys, setTsigKeys] = useState<TsigKey[]>([]);
-  const [loading, setLoading] = useState(false);
+  const zonesQ = useSWR<Zone[]>(
+    selectedServerId ? `/servers/${selectedServerId}/zones` : null,
+    toastOnError('ゾーン一覧の取得に失敗しました。', 'load-zones')
+  );
+  const groupsQ = useSWR(
+    selectedServerId ? `/servers/${selectedServerId}/transfer-policy-groups` : null,
+    orFallback<TransferPolicyGroupDto[]>([])
+  );
+  const tsigKeysQ = useSWR(
+    selectedServerId ? `/servers/${selectedServerId}/tsigkeys` : null,
+    orFallback<TsigKey[]>([])
+  );
+  const queries = [zonesQ, groupsQ, tsigKeysQ];
+  const zones = zonesQ.data ?? [];
+  const policyGroups = groupsQ.data ?? [];
+  const tsigKeys = tsigKeysQ.data ?? [];
+  const refreshing = queries.some((q) => q.isValidating);
+  const loadZones = async () => {
+    await Promise.all(queries.map((q) => q.mutate()));
+  };
   const [filter, setFilter] = useState('');
   const [kindFilter, setKindFilter] = useState('ALL');
   const [createOpen, setCreateOpen] = useState(false);
   const [importOpen, setImportOpen] = useState(false);
-  const [error, setError] = useState<string | null>(null);
-  const [notice, setNotice] = useState<string | null>(null);
 
   const activeTab = initialTab === 'groups' ? 'groups' : 'zones';
   const canWrite = session?.user.role === 'admin' || session?.user.role === 'operator';
-
-  const loadZones = useCallback(async () => {
-    if (!selectedServerId) return;
-    setLoading(true);
-    setError(null);
-    try {
-      const [list, groups, tkeys] = await Promise.all([
-        apiFetch<Zone[]>(`/servers/${selectedServerId}/zones`),
-        apiFetch<TransferPolicyGroupDto[]>(
-          `/servers/${selectedServerId}/transfer-policy-groups`
-        ).catch(() => []),
-        apiFetch<TsigKey[]>(`/servers/${selectedServerId}/tsigkeys`).catch(() => []),
-      ]);
-      setZones(list);
-      setPolicyGroups(groups);
-      setTsigKeys(tkeys);
-    } catch (err) {
-      setError(err instanceof ApiError ? err.message : 'ゾーン一覧の取得に失敗しました。');
-    } finally {
-      setLoading(false);
-    }
-  }, [selectedServerId]);
-
-  useEffect(() => {
-    void loadZones();
-  }, [loadZones]);
 
   const groupsByZone = useMemo(() => {
     const map = new Map<string, TransferPolicyGroupDto[]>();
@@ -106,7 +97,7 @@ function ZonesPage() {
       method: 'POST',
       body: JSON.stringify(payload),
     });
-    setNotice(`ゾーン ${payload.name} を作成しました。`);
+    toast.success(`ゾーン ${payload.name} を作成しました。`);
     await loadZones();
   };
 
@@ -114,44 +105,38 @@ function ZonesPage() {
     if (!window.confirm(`ゾーン ${zone.name} を完全に削除しますか？\n(機密操作のため再認証が求められる場合があります)`)) {
       return;
     }
-    setError(null);
-    setNotice(null);
     try {
       await apiFetch(`/servers/${selectedServerId}/zones/${encodeURIComponent(zone.id)}`, {
         method: 'DELETE',
       });
-      setNotice(`ゾーン ${zone.name} を削除しました。`);
+      toast.success(`ゾーン ${zone.name} を削除しました。`);
       await loadZones();
     } catch (err) {
-      setError(err instanceof ApiError ? err.message : 'ゾーン削除に失敗しました。');
+      toast.error(err instanceof ApiError ? err.message : 'ゾーン削除に失敗しました。');
     }
   };
 
   const handleNotify = async (zone: Zone) => {
-    setError(null);
-    setNotice(null);
     try {
       const res = await apiFetch<{ result: string }>(
         `/servers/${selectedServerId}/zones/${encodeURIComponent(zone.id)}/notify`,
         { method: 'PUT' }
       );
-      setNotice(`${zone.name}: ${res.result}`);
+      toast.success(`${zone.name}: ${res.result}`);
     } catch (err) {
-      setError(err instanceof ApiError ? err.message : 'NOTIFY 送信に失敗しました。');
+      toast.error(err instanceof ApiError ? err.message : 'NOTIFY 送信に失敗しました。');
     }
   };
 
   const handleAxfrRetrieve = async (zone: Zone) => {
-    setError(null);
-    setNotice(null);
     try {
       const res = await apiFetch<{ result: string }>(
         `/servers/${selectedServerId}/zones/${encodeURIComponent(zone.id)}/axfr-retrieve`,
         { method: 'PUT' }
       );
-      setNotice(`${zone.name} (AXFR Retrieve): ${res.result}`);
+      toast.success(`${zone.name} (AXFR Retrieve): ${res.result}`);
     } catch (err) {
-      setError(err instanceof ApiError ? err.message : 'AXFR Retrieve に失敗しました。');
+      toast.error(err instanceof ApiError ? err.message : 'AXFR Retrieve に失敗しました。');
     }
   };
 
@@ -173,17 +158,14 @@ function ZonesPage() {
         minW="0"
       >
         <Box minW="0">
-          <Heading as="h1" size={{ base: 'lg', md: 'xl' }} color="#0F172A">
+          <Heading as="h1" size={{ base: 'lg', md: 'xl' }} color="app.fg">
             ゾーン管理
           </Heading>
-          <Text fontSize="sm" color="#64748B" mt="0.5">
+          <Text fontSize="sm" color="app.fg.subtle" mt="0.5">
             権威ゾーンの一覧・作成・転送ポリシーグループ一括適用・NOTIFY を管理します
           </Text>
         </Box>
         <HStack gap="2" wrap="wrap">
-          <Button variant="ghost" size="sm" onClick={loadZones} loading={loading}>
-            <RefreshCw size={14} /> 更新
-          </Button>
           {canWrite && selectedServerId && (
             <>
               <Button
@@ -206,21 +188,9 @@ function ZonesPage() {
               </Button>
             </>
           )}
+          <RefreshButton onClick={() => void loadZones()} loading={refreshing} />
         </HStack>
       </Flex>
-
-      {error && (
-        <Alert.Root status="error">
-          <Alert.Indicator />
-          <Alert.Title wordBreak="break-word">{error}</Alert.Title>
-        </Alert.Root>
-      )}
-      {notice && (
-        <Alert.Root status="success">
-          <Alert.Indicator />
-          <Alert.Title wordBreak="break-word">{notice}</Alert.Title>
-        </Alert.Root>
-      )}
 
       <Tabs.Root
         value={activeTab}
@@ -236,7 +206,7 @@ function ZonesPage() {
         minW="0"
       >
         <Tabs.List
-          borderBottom="1px solid #E2E8F0"
+          borderBottom="1px solid {colors.app.border}"
           overflowX="auto"
           overflowY="hidden"
           whiteSpace="nowrap"
@@ -282,13 +252,13 @@ function ZonesPage() {
                     <option value="Consumer">Consumer (Catalog)</option>
                   </select>
                 </Box>
-                <Text fontSize="xs" color="#64748B" ml={{ sm: 'auto' }} className="mono">
+                <Text fontSize="xs" color="app.fg.subtle" ml={{ sm: 'auto' }} className="mono">
                   {filtered.length} / {zones.length} zones
                 </Text>
               </HStack>
 
-              {loading ? (
-                <Spinner size="sm" color="#0F766E" />
+              {zonesQ.isLoading ? (
+                <Spinner size="sm" color="app.accent" />
               ) : (
                 <Box overflowX="auto" w="full" maxW="100%">
                   <Table.Root size="sm" minW="680px">
@@ -308,12 +278,12 @@ function ZonesPage() {
                         const matchedGroups =
                           groupsByZone.get((z.id || z.name).toLowerCase()) || [];
                         return (
-                          <Table.Row key={z.id} _hover={{ bg: '#F8FAFC' }}>
+                          <Table.Row key={z.id} _hover={{ bg: 'app.bg.subtle' }}>
                             <Table.Cell className="mono" fontWeight="600">
                               <Link
                                 to="/zones/$zoneId"
                                 params={{ zoneId: z.id }}
-                                style={{ color: '#0F766E' }}
+                                style={{ color: 'var(--chakra-colors-app-accent)' }}
                               >
                                 {z.name}
                               </Link>
@@ -342,7 +312,7 @@ function ZonesPage() {
                                   ))}
                                 </HStack>
                               ) : (
-                                <Text fontSize="xs" color="#94A3B8">
+                                <Text fontSize="xs" color="app.fg.faint">
                                   —
                                 </Text>
                               )}
@@ -350,7 +320,7 @@ function ZonesPage() {
                             <Table.Cell className="mono" fontSize="xs">
                               {z.serial}
                             </Table.Cell>
-                            <Table.Cell className="mono" fontSize="xs" color="#64748B">
+                            <Table.Cell className="mono" fontSize="xs" color="app.fg.subtle">
                               {z.notified_serial || '—'}
                             </Table.Cell>
                             <Table.Cell>
@@ -361,7 +331,7 @@ function ZonesPage() {
                             <Table.Cell textAlign="right">
                               <HStack justify="flex-end" gap="1.5">
                                 <Link to="/zones/$zoneId" params={{ zoneId: z.id }}>
-                                  <Button size="xs" variant="ghost" color="#0F766E">
+                                  <Button size="xs" variant="ghost" color="app.accent">
                                     編集
                                   </Button>
                                 </Link>
@@ -403,7 +373,7 @@ function ZonesPage() {
                       })}
                       {filtered.length === 0 && (
                         <Table.Row>
-                          <Table.Cell colSpan={7} textAlign="center" py="8" color="#64748B">
+                          <Table.Cell colSpan={7} textAlign="center" py="8" color="app.fg.subtle">
                             該当するゾーンがありません。
                           </Table.Cell>
                         </Table.Row>
@@ -444,7 +414,7 @@ function ZonesPage() {
           serverId={selectedServerId}
           onClose={() => setImportOpen(false)}
           onImported={async (res: ZoneBindImportResponse) => {
-            setNotice(
+            toast.success(
               `ゾーン ${res.zone.name} をインポートしました (${res.imported_rrsets} RRsets / ${res.imported_records} records)。`
             );
             await loadZones();

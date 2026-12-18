@@ -1,5 +1,7 @@
-import React, { useCallback, useEffect, useState } from 'react';
+import React, { useState } from 'react';
 import { createFileRoute } from '@tanstack/react-router';
+import { toast } from 'sonner';
+import useSWR from 'swr';
 import {
   Alert,
   Badge,
@@ -21,7 +23,6 @@ import {
 import {
   KeyRound,
   LogOut,
-  RefreshCw,
   ShieldAlert,
   ShieldCheck,
   Trash2,
@@ -35,6 +36,8 @@ import {
   UserDto,
 } from '../api/client';
 import { useAuth } from '../context/AuthContext';
+import { orFallback } from '../api/swr';
+import { RefreshButton } from '../components/RefreshButton';
 import { PasswordStrengthMeter } from '../components/PasswordStrengthMeter';
 
 export const Route = createFileRoute('/security')({
@@ -45,12 +48,14 @@ function SecurityPage() {
   const { session, refreshSession, requestReauth } = useAuth();
   const isAdmin = session?.user.role === 'admin';
 
-  const [sessions, setSessions] = useState<SessionSummary[]>([]);
-  const [users, setUsers] = useState<UserDto[]>([]);
-  const [auditLogs, setAuditLogs] = useState<AuditLogEntry[]>([]);
-
-  const [error, setError] = useState<string | null>(null);
-  const [notice, setNotice] = useState<string | null>(null);
+  const sessionsQ = useSWR(session ? '/auth/sessions' : null, orFallback<SessionSummary[]>([]));
+  const usersQ = useSWR(isAdmin ? '/users' : null, orFallback<UserDto[]>([]));
+  const auditLogsQ = useSWR(isAdmin ? '/audit-logs?limit=100' : null, orFallback<AuditLogEntry[]>([]));
+  const sessions = sessionsQ.data ?? [];
+  const users = usersQ.data ?? [];
+  const auditLogs = auditLogsQ.data ?? [];
+  const securityQueries = [sessionsQ, usersQ, auditLogsQ];
+  const loadSecurityData = () => Promise.all(securityQueries.map((q) => q.mutate()));
 
   // Change password state
   const [currentPassword, setCurrentPassword] = useState('');
@@ -69,33 +74,11 @@ function SecurityPage() {
   const [newUserPassword, setNewUserPassword] = useState('');
   const [newUserRole, setNewUserRole] = useState<'operator' | 'viewer' | 'admin'>('operator');
 
-  const loadSecurityData = useCallback(async () => {
-    try {
-      const sList = await apiFetch<SessionSummary[]>('/auth/sessions');
-      setSessions(sList);
-      if (isAdmin) {
-        const [uList, logs] = await Promise.all([
-          apiFetch<UserDto[]>('/users').catch(() => []),
-          apiFetch<AuditLogEntry[]>('/audit-logs?limit=100').catch(() => []),
-        ]);
-        setUsers(uList);
-        setAuditLogs(logs);
-      }
-    } catch {
-      // ignore
-    }
-  }, [isAdmin]);
-
-  useEffect(() => {
-    void loadSecurityData();
-  }, [loadSecurityData]);
 
   const handleChangePassword = async (e: React.FormEvent) => {
     e.preventDefault();
-    setError(null);
-    setNotice(null);
     if (newPassword !== confirmNewPassword) {
-      setError('新しいパスワードの確認入力が一致しません。');
+      toast.error('新しいパスワードの確認入力が一致しません。');
       return;
     }
     setChangingPw(true);
@@ -107,7 +90,7 @@ function SecurityPage() {
           new_password: newPassword,
         }),
       });
-      setNotice(
+      toast.success(
         `パスワードを変更し、現在のセッションIDをローテーションしました（他端末セッション ${res.revoked_other_sessions} 件を失効）。`
       );
       setCurrentPassword('');
@@ -116,15 +99,13 @@ function SecurityPage() {
       await refreshSession();
       await loadSecurityData();
     } catch (err) {
-      setError(err instanceof ApiError ? err.message : 'パスワード変更に失敗しました。');
+      toast.error(err instanceof ApiError ? err.message : 'パスワード変更に失敗しました。');
     } finally {
       setChangingPw(false);
     }
   };
 
   const handleStartMfaEnroll = async () => {
-    setError(null);
-    setNotice(null);
     try {
       const res = await apiFetch<{ secret: string; otpauth_uri: string }>('/auth/mfa/enroll', {
         method: 'POST',
@@ -133,14 +114,12 @@ function SecurityPage() {
       setMfaUri(res.otpauth_uri);
       setMfaCode('');
     } catch (err) {
-      setError(err instanceof ApiError ? err.message : 'MFA 登録の開始に失敗しました。');
+      toast.error(err instanceof ApiError ? err.message : 'MFA 登録の開始に失敗しました。');
     }
   };
 
   const handleConfirmMfa = async (e: React.FormEvent) => {
     e.preventDefault();
-    setError(null);
-    setNotice(null);
     try {
       await apiFetch('/auth/mfa/confirm', {
         method: 'POST',
@@ -149,56 +128,50 @@ function SecurityPage() {
       setMfaSecret(null);
       setMfaUri(null);
       setMfaCode('');
-      setNotice('TOTP 多要素認証を有効化し、セッションIDをローテーションしました。');
+      toast.success('TOTP 多要素認証を有効化し、セッションIDをローテーションしました。');
       await refreshSession();
       await loadSecurityData();
     } catch (err) {
-      setError(err instanceof ApiError ? err.message : '認証コードの検証に失敗しました。');
+      toast.error(err instanceof ApiError ? err.message : '認証コードの検証に失敗しました。');
     }
   };
 
   const handleDisableMfa = async () => {
     if (!window.confirm('TOTP 多要素認証を無効化しますか？')) return;
-    setError(null);
-    setNotice(null);
     try {
       await apiFetch('/auth/mfa/disable', { method: 'POST' });
-      setNotice('TOTP 多要素認証を無効化しました。');
+      toast.success('TOTP 多要素認証を無効化しました。');
       await refreshSession();
       await loadSecurityData();
     } catch (err) {
-      setError(err instanceof ApiError ? err.message : 'MFA の無効化に失敗しました。');
+      toast.error(err instanceof ApiError ? err.message : 'MFA の無効化に失敗しました。');
     }
   };
 
   const handleRevokeSession = async (id: string) => {
-    setError(null);
     try {
       await apiFetch(`/auth/sessions/${id}`, { method: 'DELETE' });
-      setNotice('指定セッションを失効させました。');
+      toast.success('指定セッションを失効させました。');
       await loadSecurityData();
     } catch (err) {
-      setError(err instanceof ApiError ? err.message : 'セッション失効に失敗しました。');
+      toast.error(err instanceof ApiError ? err.message : 'セッション失効に失敗しました。');
     }
   };
 
   const handleRevokeOthers = async () => {
-    setError(null);
     try {
       const res = await apiFetch<{ revoked: number }>('/auth/sessions/revoke-others', {
         method: 'POST',
       });
-      setNotice(`他のセッション ${res.revoked} 件をすべて失効させました。`);
+      toast.success(`他のセッション ${res.revoked} 件をすべて失効させました。`);
       await loadSecurityData();
     } catch (err) {
-      setError(err instanceof ApiError ? err.message : '失効処理に失敗しました。');
+      toast.error(err instanceof ApiError ? err.message : '失効処理に失敗しました。');
     }
   };
 
   const handleCreateUser = async (e: React.FormEvent) => {
     e.preventDefault();
-    setError(null);
-    setNotice(null);
     try {
       await apiFetch('/users', {
         method: 'POST',
@@ -209,25 +182,24 @@ function SecurityPage() {
           role: newUserRole,
         }),
       });
-      setNotice(`ユーザー "${newUsername}" を作成しました。`);
+      toast.success(`ユーザー "${newUsername}" を作成しました。`);
       setNewUsername('');
       setNewUserEmail('');
       setNewUserPassword('');
       await loadSecurityData();
     } catch (err) {
-      setError(err instanceof ApiError ? err.message : 'ユーザー作成に失敗しました。');
+      toast.error(err instanceof ApiError ? err.message : 'ユーザー作成に失敗しました。');
     }
   };
 
   const handleDeleteUser = async (u: UserDto) => {
     if (!window.confirm(`ユーザー "${u.username}" を削除しますか？`)) return;
-    setError(null);
     try {
       await apiFetch(`/users/${u.id}`, { method: 'DELETE' });
-      setNotice(`ユーザー "${u.username}" を削除しました。`);
+      toast.success(`ユーザー "${u.username}" を削除しました。`);
       await loadSecurityData();
     } catch (err) {
-      setError(err instanceof ApiError ? err.message : 'ユーザー削除に失敗しました。');
+      toast.error(err instanceof ApiError ? err.message : 'ユーザー削除に失敗しました。');
     }
   };
 
@@ -243,10 +215,10 @@ function SecurityPage() {
         minW="0"
       >
         <Box minW="0">
-          <Heading as="h1" size={{ base: 'lg', md: 'xl' }} color="#0F172A">
+          <Heading as="h1" size={{ base: 'lg', md: 'xl' }} color="app.fg">
             認証・セッション管理 (OWASP 準拠)
           </Heading>
-          <Text fontSize="sm" color="#64748B" mt="0.5">
+          <Text fontSize="sm" color="app.fg.subtle" mt="0.5">
             OWASP Authentication &amp; Session Management Cheat Sheet に準拠した認証・セッション・監査ログを管理します
           </Text>
         </Box>
@@ -254,24 +226,12 @@ function SecurityPage() {
           <Button size="sm" variant="outline" onClick={() => void requestReauth()}>
             <ShieldAlert size={14} /> ステップアップ再認証
           </Button>
-          <Button size="sm" variant="ghost" onClick={loadSecurityData}>
-            <RefreshCw size={14} /> 更新
-          </Button>
+          <RefreshButton
+            onClick={() => void loadSecurityData()}
+            loading={securityQueries.some((q) => q.isValidating)}
+          />
         </HStack>
       </Flex>
-
-      {error && (
-        <Alert.Root status="error">
-          <Alert.Indicator />
-          <Alert.Title wordBreak="break-word">{error}</Alert.Title>
-        </Alert.Root>
-      )}
-      {notice && (
-        <Alert.Root status="success">
-          <Alert.Indicator />
-          <Alert.Title wordBreak="break-word">{notice}</Alert.Title>
-        </Alert.Root>
-      )}
 
       {/* Single flat session telemetry strip (responsive) */}
       {session && (
@@ -279,53 +239,53 @@ function SecurityPage() {
           templateColumns={{ base: 'repeat(2, minmax(0, 1fr))', lg: 'repeat(4, minmax(0, 1fr))' }}
           gap={{ base: '4', md: '6' }}
           py="4"
-          borderTop="1px solid #E2E8F0"
-          borderBottom="1px solid #E2E8F0"
+          borderTop="1px solid {colors.app.border}"
+          borderBottom="1px solid {colors.app.border}"
           w="full"
           minW="0"
         >
           <Box minW="0">
-            <Text fontSize="11px" color="#64748B" fontWeight="600" textTransform="uppercase">
+            <Text fontSize="11px" color="app.fg.subtle" fontWeight="600" textTransform="uppercase">
               セッション保護方式
             </Text>
-            <Text fontSize="sm" fontWeight="700" mt="1" color="#0F766E" wordBreak="break-word">
+            <Text fontSize="sm" fontWeight="700" mt="1" color="app.accent" wordBreak="break-word">
               256-bit Opaque + SHA-256
             </Text>
-            <Text fontSize="xs" color="#64748B" wordBreak="break-word">
+            <Text fontSize="xs" color="app.fg.subtle" wordBreak="break-word">
               HttpOnly / SameSite=Strict / CSRF
             </Text>
           </Box>
-          <Box minW="0" borderLeft={{ lg: '1px solid #E2E8F0' }} pl={{ lg: '6' }}>
-            <Text fontSize="11px" color="#64748B" fontWeight="600" textTransform="uppercase">
+          <Box minW="0" borderLeft={{ lg: '1px solid {colors.app.border}' }} pl={{ lg: '6' }}>
+            <Text fontSize="11px" color="app.fg.subtle" fontWeight="600" textTransform="uppercase">
               アイドルタイムアウト
             </Text>
             <Text fontSize="sm" fontWeight="700" mt="1" className="mono" wordBreak="break-word">
               {new Date(session.idle_expires_at).toLocaleTimeString('ja-JP')}
             </Text>
-            <Text fontSize="xs" color="#64748B">
+            <Text fontSize="xs" color="app.fg.subtle">
               自動延長・定期ローテーション
             </Text>
           </Box>
-          <Box minW="0" borderLeft={{ lg: '1px solid #E2E8F0' }} pl={{ lg: '6' }}>
-            <Text fontSize="11px" color="#64748B" fontWeight="600" textTransform="uppercase">
+          <Box minW="0" borderLeft={{ lg: '1px solid {colors.app.border}' }} pl={{ lg: '6' }}>
+            <Text fontSize="11px" color="app.fg.subtle" fontWeight="600" textTransform="uppercase">
               絶対タイムアウト
             </Text>
             <Text fontSize="sm" fontWeight="700" mt="1" className="mono" wordBreak="break-word">
               {new Date(session.absolute_expires_at).toLocaleString('ja-JP')}
             </Text>
-            <Text fontSize="xs" color="#64748B">
+            <Text fontSize="xs" color="app.fg.subtle">
               最大セッション寿命
             </Text>
           </Box>
-          <Box minW="0" borderLeft={{ lg: '1px solid #E2E8F0' }} pl={{ lg: '6' }}>
-            <Text fontSize="11px" color="#64748B" fontWeight="600" textTransform="uppercase">
+          <Box minW="0" borderLeft={{ lg: '1px solid {colors.app.border}' }} pl={{ lg: '6' }}>
+            <Text fontSize="11px" color="app.fg.subtle" fontWeight="600" textTransform="uppercase">
               機密操作の再認証状態
             </Text>
             <HStack gap="2" mt="1" wrap="wrap">
               <Badge size="xs" colorPalette={session.reauth_valid ? 'green' : 'orange'}>
                 {session.reauth_valid ? '有効 (5分以内)' : '要再認証'}
               </Badge>
-              <Text fontSize="xs" color="#64748B">
+              <Text fontSize="xs" color="app.fg.subtle">
                 MFA: {session.user.mfa_enabled ? '有効' : '未設定'}
               </Text>
             </HStack>
@@ -336,7 +296,7 @@ function SecurityPage() {
       {/* Responsive horizontally-scrollable underline tabs */}
       <Tabs.Root defaultValue="account" variant="line" w="full" minW="0">
         <Tabs.List
-          borderBottom="1px solid #E2E8F0"
+          borderBottom="1px solid {colors.app.border}"
           overflowX="auto"
           overflowY="hidden"
           whiteSpace="nowrap"
@@ -370,7 +330,7 @@ function SecurityPage() {
                 <Heading as="h2" size="md" mb="1.5">
                   パスワード変更
                 </Heading>
-                <Text fontSize="xs" color="#64748B" mb="4">
+                <Text fontSize="xs" color="app.fg.subtle" mb="4">
                   NIST SP 800-63B / OWASP 準拠: 現在のパスワード確認が必須。文字種制限なし（{minPwLen}〜128文字、スペースや日本語利用可）。変更時に他セッションを自動失効します。
                 </Text>
                 <form onSubmit={handleChangePassword}>
@@ -426,15 +386,15 @@ function SecurityPage() {
 
               <Box
                 minW="0"
-                borderTop={{ base: '1px solid #E2E8F0', lg: 'none' }}
+                borderTop={{ base: '1px solid {colors.app.border}', lg: 'none' }}
                 pt={{ base: '6', lg: '0' }}
-                borderLeft={{ lg: '1px solid #E2E8F0' }}
+                borderLeft={{ lg: '1px solid {colors.app.border}' }}
                 pl={{ lg: '10' }}
               >
                 <Heading as="h2" size="md" mb="1.5">
                   多要素認証 (TOTP / RFC 6238)
                 </Heading>
-                <Text fontSize="xs" color="#64748B" mb="4">
+                <Text fontSize="xs" color="app.fg.subtle" mb="4">
                   Google Authenticator / 1Password / Bitwarden などの TOTP アプリで2段階認証を有効化できます。シークレットは AES-256-GCM で暗号化保存されます。
                 </Text>
 
@@ -454,7 +414,7 @@ function SecurityPage() {
                       1. 以下のシークレットキーまたは otpauth URI を認証アプリに登録してください:
                     </Text>
                     <Box minW="0">
-                      <Text fontSize="11px" color="#64748B">
+                      <Text fontSize="11px" color="app.fg.subtle">
                         Base32 Secret:
                       </Text>
                       <Code className="mono" fontSize="sm" p="2" display="block" mt="1" wordBreak="break-all">
@@ -463,7 +423,7 @@ function SecurityPage() {
                     </Box>
                     {mfaUri && (
                       <Box minW="0">
-                        <Text fontSize="11px" color="#64748B">
+                        <Text fontSize="11px" color="app.fg.subtle">
                           otpauth URI:
                         </Text>
                         <Code className="mono" fontSize="11px" p="2" display="block" mt="1" wordBreak="break-all">
@@ -513,7 +473,7 @@ function SecurityPage() {
               mb="4"
               gap="2"
             >
-              <Text fontSize="sm" color="#475569">
+              <Text fontSize="sm" color="app.fg.muted">
                 現在有効なサーバーサイドセッション一覧です。不審な端末のセッションは即座に失効できます。
               </Text>
               <Button size="xs" variant="outline" colorPalette="red" onClick={handleRevokeOthers} flexShrink={0}>
@@ -534,7 +494,7 @@ function SecurityPage() {
                 </Table.Header>
                 <Table.Body>
                   {sessions.map((s) => (
-                    <Table.Row key={s.id} _hover={{ bg: '#F8FAFC' }}>
+                    <Table.Row key={s.id} _hover={{ bg: 'app.bg.subtle' }}>
                       <Table.Cell>
                         {s.is_current ? (
                           <Badge size="xs" colorPalette="teal">
@@ -582,7 +542,7 @@ function SecurityPage() {
             <Tabs.Content value="users">
               <VStack align="stretch" gap="6" minW="0">
                 <Box minW="0">
-                  <Heading as="h3" size="sm" mb="3" color="#334155">
+                  <Heading as="h3" size="sm" mb="3" color="app.fg.secondary">
                     新規ユーザー作成 (要再認証)
                   </Heading>
                   <form onSubmit={handleCreateUser}>
@@ -628,7 +588,7 @@ function SecurityPage() {
                   </form>
                 </Box>
 
-                <Separator borderColor="#E2E8F0" />
+                <Separator borderColor="app.border" />
 
                 <Box overflowX="auto" w="full" maxW="100%">
                   <Table.Root size="sm" minW="540px">
@@ -644,11 +604,11 @@ function SecurityPage() {
                     </Table.Header>
                     <Table.Body>
                       {users.map((u) => (
-                        <Table.Row key={u.id} _hover={{ bg: '#F8FAFC' }}>
+                        <Table.Row key={u.id} _hover={{ bg: 'app.bg.subtle' }}>
                           <Table.Cell fontWeight="600" fontSize="xs">
                             {u.username}
                           </Table.Cell>
-                          <Table.Cell fontSize="xs" color="#475569">
+                          <Table.Cell fontSize="xs" color="app.fg.muted">
                             {u.email || '—'}
                           </Table.Cell>
                           <Table.Cell>
@@ -702,8 +662,8 @@ function SecurityPage() {
                   </Table.Header>
                   <Table.Body>
                     {auditLogs.map((log) => (
-                      <Table.Row key={log.id} _hover={{ bg: '#F8FAFC' }}>
-                        <Table.Cell className="mono" fontSize="xs" color="#64748B">
+                      <Table.Row key={log.id} _hover={{ bg: 'app.bg.subtle' }}>
+                        <Table.Cell className="mono" fontSize="xs" color="app.fg.subtle">
                           {new Date(log.created_at).toLocaleString('ja-JP')}
                         </Table.Cell>
                         <Table.Cell className="mono" fontSize="xs" fontWeight="600">
@@ -724,7 +684,7 @@ function SecurityPage() {
                           </Badge>
                         </Table.Cell>
                         <Table.Cell fontSize="xs">{log.username || '—'}</Table.Cell>
-                        <Table.Cell className="mono" fontSize="xs" color="#475569">
+                        <Table.Cell className="mono" fontSize="xs" color="app.fg.muted">
                           {log.resource || '—'}
                         </Table.Cell>
                         <Table.Cell className="mono" fontSize="xs">
