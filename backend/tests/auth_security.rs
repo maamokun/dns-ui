@@ -371,3 +371,40 @@ async fn test_change_password_wrong_passwords_lock_account_and_revoke_session() 
     .await;
     assert_eq!(resp.status(), StatusCode::UNAUTHORIZED);
 }
+
+// A15: periodic renewal keeps the CSRF token the SPA holds, and a request still carrying the
+// replaced cookie succeeds within the grace window without triggering another renewal.
+#[tokio::test]
+async fn test_periodic_renewal_keeps_csrf_and_honours_previous_cookie() {
+    let (app, state) = setup_app(|c| c.session_renewal_interval_secs = 0).await;
+    let admin = create_admin(&app).await;
+
+    let resp = send(&app, authed("GET", "/api/auth/me", &admin).body(Body::empty()).unwrap()).await;
+    assert_eq!(resp.status(), StatusCode::OK);
+    let renewed = Session {
+        cookie: sid_cookie(&resp).expect("renewal sets a new cookie"),
+        csrf: admin.csrf.clone(),
+    };
+    assert_ne!(renewed.cookie, admin.cookie);
+
+    // A parallel request sent with the old cookie before the renewal response arrived.
+    let resp = send(&app, authed("GET", "/api/auth/me", &admin).body(Body::empty()).unwrap()).await;
+    assert_eq!(resp.status(), StatusCode::OK);
+    assert!(sid_cookie(&resp).is_none());
+
+    // A mutating request with the new cookie and the CSRF token from login.
+    let resp = send(
+        &app,
+        authed("POST", "/api/auth/sessions/revoke-others", &renewed).body(Body::empty()).unwrap(),
+    )
+    .await;
+    assert_eq!(resp.status(), StatusCode::OK);
+
+    // That request renewed again, so `renewed` is now the previous token; past its grace
+    // window it is refused.
+    sqlx::query("UPDATE sessions SET previous_token_expires_at = '2000-01-01T00:00:00+00:00'")
+        .execute(&state.pool)
+        .await
+        .unwrap();
+    assert_eq!(me_status(&app, &renewed).await, StatusCode::UNAUTHORIZED);
+}

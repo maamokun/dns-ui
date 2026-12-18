@@ -18,7 +18,7 @@ use tokio::sync::Mutex;
 
 use crate::{
     audit,
-    auth::session::{build_session_cookie, delete_session_by_id, hash_token, parse_rfc3339, rotate_session},
+    auth::session::{build_session_cookie, delete_session_by_id, hash_token, parse_rfc3339, renew_session_token},
     error::AppError,
     AppState,
 };
@@ -163,6 +163,8 @@ impl FromRequestParts<AppState> for AuthenticatedUser {
             SELECT
                 s.id as session_id,
                 s.user_id,
+                s.token_hash,
+                s.previous_token_expires_at,
                 s.csrf_token,
                 s.ip_address as session_ip,
                 s.last_activity_at,
@@ -177,7 +179,7 @@ impl FromRequestParts<AppState> for AuthenticatedUser {
                 u.mfa_enabled
             FROM sessions s
             INNER JOIN users u ON u.id = s.user_id
-            WHERE s.token_hash = ?1
+            WHERE s.token_hash = ?1 OR s.previous_token_hash = ?1
             "#,
             token_hash
         )
@@ -191,6 +193,19 @@ impl FromRequestParts<AppState> for AuthenticatedUser {
         }
 
         let now = Utc::now();
+
+        // A token replaced by periodic renewal is honoured only within its grace window
+        let via_previous_token = row.token_hash != token_hash;
+        if via_previous_token
+            && row
+                .previous_token_expires_at
+                .as_deref()
+                .and_then(parse_rfc3339)
+                .is_none_or(|exp| now > exp)
+        {
+            return Err(AppError::Unauthorized);
+        }
+
         let idle_exp = parse_rfc3339(&row.idle_expires_at).ok_or(AppError::Unauthorized)?;
         let abs_exp = parse_rfc3339(&row.absolute_expires_at).ok_or(AppError::Unauthorized)?;
 
@@ -265,20 +280,24 @@ impl FromRequestParts<AppState> for AuthenticatedUser {
 
         // Sliding idle timeout + periodic renewal rotation (OWASP Renewal Timeout)
         let last_rotated = parse_rfc3339(&row.last_rotated_at).unwrap_or(now);
-        let needs_rotation = now.signed_duration_since(last_rotated).num_seconds()
-            >= state.config.session_renewal_interval_secs;
+        let needs_rotation = !via_previous_token
+            && now.signed_duration_since(last_rotated).num_seconds()
+                >= state.config.session_renewal_interval_secs;
 
         let new_idle_expires_at =
             (now + Duration::seconds(state.config.session_idle_timeout_secs)).to_rfc3339();
         let now_str = now.to_rfc3339();
 
-        let (csrf_token, rotated_token) = if needs_rotation {
-            let (new_raw, new_csrf) =
-                rotate_session(&state.pool, &state.config, &row.session_id, false).await?;
-            if let Some(slot) = parts.extensions.get::<RotatedCookieSlot>() {
+        let rotated_token = if needs_rotation {
+            let renewed =
+                renew_session_token(&state.pool, &state.config, &row.session_id, &token_hash)
+                    .await?;
+            if let (Some(new_raw), Some(slot)) =
+                (&renewed, parts.extensions.get::<RotatedCookieSlot>())
+            {
                 *slot.0.lock().await = Some(new_raw.clone());
             }
-            (new_csrf, Some(new_raw))
+            renewed
         } else {
             sqlx::query!(
                 r#"
@@ -292,7 +311,7 @@ impl FromRequestParts<AppState> for AuthenticatedUser {
             )
             .execute(&state.pool)
             .await?;
-            (row.csrf_token, None)
+            None
         };
 
         Ok(AuthenticatedUser {
@@ -304,7 +323,7 @@ impl FromRequestParts<AppState> for AuthenticatedUser {
                 mfa_enabled: row.mfa_enabled,
             },
             session_id: row.session_id,
-            csrf_token,
+            csrf_token: row.csrf_token,
             last_reauth_at: row.last_reauth_at,
             idle_expires_at: new_idle_expires_at,
             absolute_expires_at: row.absolute_expires_at,

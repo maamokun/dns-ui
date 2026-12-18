@@ -876,7 +876,7 @@ pub async fn reauthenticate(
 
     // Rotate session ID & CSRF token after re-authentication (OWASP)
     let (new_raw_token, new_csrf_token) =
-        rotate_session(&state.pool, &state.config, &auth.session_id, true).await?;
+        rotate_session(&state.pool, &state.config, &auth.session_id).await?;
     let cookie = build_session_cookie(&state.config, new_raw_token);
 
     audit::record_event(
@@ -966,7 +966,7 @@ pub async fn change_password(
     // Revoke all other sessions and rotate the current session
     let revoked_count = delete_other_sessions(&state.pool, &auth.user.id, &auth.session_id).await?;
     let (new_raw_token, new_csrf_token) =
-        rotate_session(&state.pool, &state.config, &auth.session_id, true).await?;
+        rotate_session(&state.pool, &state.config, &auth.session_id).await?;
     let cookie = build_session_cookie(&state.config, new_raw_token);
 
     audit::record_event(
@@ -1184,7 +1184,7 @@ pub async fn mfa_confirm(
 
     // Rotate session ID on security level change (OWASP)
     let (new_raw, new_csrf) =
-        rotate_session(&state.pool, &state.config, &auth.session_id, true).await?;
+        rotate_session(&state.pool, &state.config, &auth.session_id).await?;
     let cookie = build_session_cookie(&state.config, new_raw);
 
     audit::record_event(
@@ -1223,7 +1223,7 @@ pub async fn mfa_disable(
     .await?;
 
     let (new_raw, new_csrf) =
-        rotate_session(&state.pool, &state.config, &auth.session_id, true).await?;
+        rotate_session(&state.pool, &state.config, &auth.session_id).await?;
     let cookie = build_session_cookie(&state.config, new_raw);
 
     audit::record_event(
