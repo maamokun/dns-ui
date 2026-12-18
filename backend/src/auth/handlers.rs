@@ -5,7 +5,7 @@ use axum::{
     Json,
 };
 use axum_extra::extract::CookieJar;
-use chrono::{Duration, Utc};
+use chrono::{DateTime, Duration, Utc};
 use serde::{Deserialize, Serialize};
 use uuid::Uuid;
 
@@ -30,8 +30,109 @@ use crate::{
 
 const LOCKOUT_THRESHOLD: i64 = 5;
 const LOCKOUT_WINDOW_SECS: i64 = 900; // 15 minutes observation window
+const MFA_CHALLENGE_MAX_ATTEMPTS: i64 = 5;
 /// Login accepts a username (max 64) or an email; 254 is the longest valid email address.
 const MAX_LOGIN_IDENTIFIER_LEN: usize = 254;
+
+/// Counts one wrong password or TOTP code toward the account-bound lockout.
+/// Returns the attempts in the current window and, when this failure locked the account,
+/// the lock expiry.
+async fn record_auth_failure(
+    state: &AppState,
+    user_id: &str,
+    now: DateTime<Utc>,
+) -> AppResult<(i64, Option<String>)> {
+    let user = sqlx::query!(
+        "SELECT failed_login_attempts, first_failed_at, lockout_count FROM users WHERE id = ?1",
+        user_id
+    )
+    .fetch_one(&state.pool)
+    .await?;
+
+    let within_window = user
+        .first_failed_at
+        .as_deref()
+        .and_then(parse_rfc3339)
+        .map(|first| now.signed_duration_since(first).num_seconds() <= LOCKOUT_WINDOW_SECS)
+        .unwrap_or(false);
+
+    let new_attempts = if within_window {
+        user.failed_login_attempts + 1
+    } else {
+        1
+    };
+    let first_failed_at = if within_window {
+        user.first_failed_at
+            .unwrap_or_else(|| now.to_rfc3339())
+    } else {
+        now.to_rfc3339()
+    };
+
+    let (locked_until, new_lockout_count) = if new_attempts >= LOCKOUT_THRESHOLD {
+        let count = user.lockout_count + 1;
+        // Exponential lockout backoff: 60s -> 300s -> 900s (capped at 15 min)
+        let secs = match count {
+            1 => 60,
+            2 => 300,
+            _ => 900,
+        };
+        (
+            Some((now + Duration::seconds(secs)).to_rfc3339()),
+            count,
+        )
+    } else {
+        (None, user.lockout_count)
+    };
+
+    let now_str = now.to_rfc3339();
+    sqlx::query!(
+        r#"
+        UPDATE users
+        SET failed_login_attempts = ?1,
+            first_failed_at = ?2,
+            locked_until = ?3,
+            lockout_count = ?4,
+            updated_at = ?5
+        WHERE id = ?6
+        "#,
+        new_attempts,
+        first_failed_at,
+        locked_until,
+        new_lockout_count,
+        now_str,
+        user_id
+    )
+    .execute(&state.pool)
+    .await?;
+
+    Ok((new_attempts, locked_until))
+}
+
+async fn reset_auth_failures(state: &AppState, user_id: &str, now: DateTime<Utc>) -> AppResult<()> {
+    let now_str = now.to_rfc3339();
+    sqlx::query!(
+        r#"
+        UPDATE users
+        SET failed_login_attempts = 0,
+            first_failed_at = NULL,
+            locked_until = NULL,
+            lockout_count = 0,
+            updated_at = ?1
+        WHERE id = ?2
+        "#,
+        now_str,
+        user_id
+    )
+    .execute(&state.pool)
+    .await?;
+    Ok(())
+}
+
+fn is_locked(locked_until: Option<&str>, now: DateTime<Utc>) -> bool {
+    locked_until
+        .and_then(parse_rfc3339)
+        .is_some_and(|until| now < until)
+}
 
 /// Accepts a TOTP code only if its time step is newer than the last one this user spent,
 /// so an observed code cannot be replayed within its validity window.
@@ -315,62 +416,7 @@ pub async fn login(
     let password_ok = verify_password_async(req.password, user.password_hash.clone()).await;
 
     if !password_ok || !user.is_active {
-        // Update account-bound failure counter with exponential lockout
-        let within_window = user
-            .first_failed_at
-            .as_deref()
-            .and_then(parse_rfc3339)
-            .map(|first| now.signed_duration_since(first).num_seconds() <= LOCKOUT_WINDOW_SECS)
-            .unwrap_or(false);
-
-        let new_attempts = if within_window {
-            user.failed_login_attempts + 1
-        } else {
-            1
-        };
-        let first_failed_at = if within_window {
-            user.first_failed_at
-                .unwrap_or_else(|| now.to_rfc3339())
-        } else {
-            now.to_rfc3339()
-        };
-
-        let (locked_until, new_lockout_count) = if new_attempts >= LOCKOUT_THRESHOLD {
-            let count = user.lockout_count + 1;
-            // Exponential lockout backoff: 60s -> 300s -> 900s (capped at 15 min)
-            let secs = match count {
-                1 => 60,
-                2 => 300,
-                _ => 900,
-            };
-            (
-                Some((now + Duration::seconds(secs)).to_rfc3339()),
-                count,
-            )
-        } else {
-            (None, user.lockout_count)
-        };
-
-        let now_str = now.to_rfc3339();
-        sqlx::query!(
-            r#"
-            UPDATE users
-            SET failed_login_attempts = ?1,
-                first_failed_at = ?2,
-                locked_until = ?3,
-                lockout_count = ?4,
-                updated_at = ?5
-            WHERE id = ?6
-            "#,
-            new_attempts,
-            first_failed_at,
-            locked_until,
-            new_lockout_count,
-            now_str,
-            user.id
-        )
-        .execute(&state.pool)
-        .await?;
+        let (new_attempts, locked_until) = record_auth_failure(&state, &user.id, now).await?;
 
         let event_type = if locked_until.is_some() {
             "account_locked"
@@ -397,23 +443,12 @@ pub async fn login(
         return Err(AppError::InvalidCredentials);
     }
 
-    // Reset failed login counter on valid credentials
+    // Reset failed login counter on valid credentials. With MFA the password alone is not
+    // valid credentials: verify_mfa_login resets it, so wrong TOTP codes keep accumulating.
     let now_str = now.to_rfc3339();
-    sqlx::query!(
-        r#"
-        UPDATE users
-        SET failed_login_attempts = 0,
-            first_failed_at = NULL,
-            locked_until = NULL,
-            lockout_count = 0,
-            updated_at = ?1
-        WHERE id = ?2
-        "#,
-        now_str,
-        user.id
-    )
-    .execute(&state.pool)
-    .await?;
+    if !user.mfa_enabled {
+        reset_auth_failures(&state, &user.id, now).await?;
+    }
 
     // If MFA is enabled, issue a short-lived single-use challenge token (5 min) instead of full session
     if user.mfa_enabled {
@@ -522,7 +557,8 @@ pub async fn verify_mfa_login(
     let challenge = sqlx::query!(
         r#"
         SELECT c.id as challenge_id, c.user_id, c.expires_at,
-               u.username, u.email, u.role, u.is_active, u.mfa_enabled, u.mfa_secret_enc, u.created_at
+               u.username, u.email, u.role, u.is_active, u.mfa_enabled, u.mfa_secret_enc, u.created_at,
+               u.locked_until
         FROM mfa_challenges c
         INNER JOIN users u ON u.id = c.user_id
         WHERE c.token_hash = ?1
@@ -547,6 +583,37 @@ pub async fn verify_mfa_login(
         return Err(AppError::InvalidCredentials);
     }
 
+    if is_locked(challenge.locked_until.as_deref(), now) {
+        audit::record_event(
+            &state.pool,
+            Some(&challenge.user_id),
+            Some(&challenge.username),
+            "login_blocked_locked",
+            "blocked",
+            &ip,
+            &ua,
+            None,
+            Some(serde_json::json!({ "locked_until": challenge.locked_until })),
+        )
+        .await;
+        return Err(AppError::InvalidCredentials);
+    }
+
+    // Spend one of the challenge's attempts before checking the code, so concurrent
+    // guesses cannot exceed the limit.
+    let attempts = sqlx::query_scalar!(
+        r#"
+        UPDATE mfa_challenges SET failed_attempts = failed_attempts + 1
+        WHERE id = ?1 AND failed_attempts < ?2
+        RETURNING failed_attempts
+        "#,
+        challenge.challenge_id,
+        MFA_CHALLENGE_MAX_ATTEMPTS
+    )
+    .fetch_optional(&state.pool)
+    .await?
+    .ok_or(AppError::InvalidCredentials)?;
+
     let secret_enc = challenge
         .mfa_secret_enc
         .as_deref()
@@ -554,16 +621,25 @@ pub async fn verify_mfa_login(
     let secret = crypto::decrypt_secret(&state.config.encryption_key, secret_enc)?;
 
     if !verify_totp_once(&state, &challenge.user_id, &secret, &req.code).await? {
+        if attempts >= MFA_CHALLENGE_MAX_ATTEMPTS {
+            sqlx::query!(
+                "DELETE FROM mfa_challenges WHERE id = ?1",
+                challenge.challenge_id
+            )
+            .execute(&state.pool)
+            .await?;
+        }
+        let (failures, locked_until) = record_auth_failure(&state, &challenge.user_id, now).await?;
         audit::record_event(
             &state.pool,
             Some(&challenge.user_id),
             Some(&challenge.username),
-            "mfa_verify_failed",
+            if locked_until.is_some() { "account_locked" } else { "mfa_verify_failed" },
             "failure",
             &ip,
             &ua,
             None,
-            None,
+            Some(serde_json::json!({ "attempts": failures, "locked_until": locked_until })),
         )
         .await;
         return Err(AppError::InvalidCredentials);
@@ -576,6 +652,7 @@ pub async fn verify_mfa_login(
     )
     .execute(&state.pool)
     .await?;
+    reset_auth_failures(&state, &challenge.user_id, now).await?;
 
     let created = create_session(&state.pool, &state.config, &challenge.user_id, &ip, &ua).await?;
     let cookie = build_session_cookie(&state.config, created.raw_token);

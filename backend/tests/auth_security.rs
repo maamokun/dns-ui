@@ -278,3 +278,39 @@ async fn test_mfa_enroll_does_not_disable_live_mfa() {
     .unwrap();
     assert_eq!(audited, 2);
 }
+
+/// A 6-digit code that matches none of the steps verify_code accepts right now.
+fn wrong_code(secret: &str) -> String {
+    let valid: Vec<String> = (-2..=2).map(|o| totp_now(secret, o)).collect();
+    (0..)
+        .map(|n| format!("{:06}", n))
+        .find(|c| !valid.contains(c))
+        .unwrap()
+}
+
+// A3: wrong codes use up the challenge and count toward the account lockout.
+#[tokio::test]
+async fn test_mfa_login_wrong_codes_burn_challenge_and_lock_account() {
+    let (app, _state) = setup_app(|_| {}).await;
+    let admin = create_admin(&app).await;
+    let (secret, _) = enable_mfa(&app, &admin).await;
+
+    let challenge = mfa_challenge(&app).await;
+    for _ in 0..5 {
+        let resp = mfa_verify(&app, &challenge, &wrong_code(&secret)).await;
+        assert_eq!(resp.status(), StatusCode::UNAUTHORIZED);
+    }
+    // The right code no longer helps: the challenge is gone.
+    let resp = mfa_verify(&app, &challenge, &totp_now(&secret, 1)).await;
+    assert_eq!(resp.status(), StatusCode::UNAUTHORIZED);
+
+    // Five wrong codes locked the account, so the correct password is refused too.
+    let resp = send(
+        &app,
+        post_json("/api/auth/login")
+            .body(Body::from(json!({ "username": "admin", "password": PASSWORD }).to_string()))
+            .unwrap(),
+    )
+    .await;
+    assert_eq!(resp.status(), StatusCode::UNAUTHORIZED);
+}
