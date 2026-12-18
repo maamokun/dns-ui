@@ -30,6 +30,8 @@ use crate::{
 
 const LOCKOUT_THRESHOLD: i64 = 5;
 const LOCKOUT_WINDOW_SECS: i64 = 900; // 15 minutes observation window
+/// Login accepts a username (max 64) or an email; 254 is the longest valid email address.
+const MAX_LOGIN_IDENTIFIER_LEN: usize = 254;
 
 #[derive(Serialize)]
 pub struct AuthStatusResponse {
@@ -208,6 +210,11 @@ pub async fn login(
     jar: CookieJar,
     Json(req): Json<LoginRequest>,
 ) -> AppResult<impl IntoResponse> {
+    // Reject before anything is written to the audit log or tracing
+    if req.username.trim().len() > MAX_LOGIN_IDENTIFIER_LEN {
+        return Err(AppError::InvalidCredentials);
+    }
+
     
     if !state
         .rate_limiter

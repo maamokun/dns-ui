@@ -6,10 +6,11 @@ use axum::{
     http::{header, Request, StatusCode},
     Router,
 };
+use http_body_util::BodyExt;
 use pdns_web_backend::{
     auth::middleware::IpRateLimiter, build_router, config::AppConfig, db, AppState,
 };
-use serde_json::json;
+use serde_json::{json, Value};
 use std::{net::SocketAddr, sync::Arc};
 use tower::ServiceExt;
 
@@ -36,6 +37,11 @@ async fn setup_app(tweak: impl FnOnce(&mut AppConfig)) -> (Router, AppState) {
         rate_limiter: IpRateLimiter::default(),
     };
     (build_router(state.clone()), state)
+}
+
+async fn read_json(resp: axum::response::Response) -> Value {
+    let bytes = resp.into_body().collect().await.unwrap().to_bytes();
+    serde_json::from_slice(&bytes).unwrap_or(json!({}))
 }
 
 fn post_json(uri: &str) -> axum::http::request::Builder {
@@ -111,4 +117,28 @@ async fn test_concurrent_initial_setup_creates_one_admin() {
         .await
         .unwrap();
     assert_eq!(users, 1);
+}
+
+// A12: an oversized username gets the generic failure and never reaches the audit log.
+#[tokio::test]
+async fn test_login_rejects_oversized_username_without_logging_it() {
+    let (app, state) = setup_app(|_| {}).await;
+    let huge = "x".repeat(100_000);
+    let resp = send(
+        &app,
+        post_json("/api/auth/login")
+            .body(Body::from(
+                json!({ "username": huge, "password": "wrong-password-12345" }).to_string(),
+            ))
+            .unwrap(),
+    )
+    .await;
+    assert_eq!(resp.status(), StatusCode::UNAUTHORIZED);
+    assert_eq!(read_json(resp).await["code"], "INVALID_CREDENTIALS");
+    let logged: i64 =
+        sqlx::query_scalar("SELECT COUNT(*) FROM audit_logs WHERE length(username) > 254")
+            .fetch_one(&state.pool)
+            .await
+            .unwrap();
+    assert_eq!(logged, 0);
 }
