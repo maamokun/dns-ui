@@ -259,7 +259,7 @@ pub async fn setup_initial_admin(
     jar: CookieJar,
     Json(req): Json<SetupRequest>,
 ) -> AppResult<impl IntoResponse> {
-        let count = sqlx::query_scalar!("SELECT COUNT(*) as count FROM users")
+    let count = sqlx::query_scalar!("SELECT COUNT(*) as count FROM users")
         .fetch_one(&state.pool)
         .await?;
     if count > 0 {
@@ -385,7 +385,6 @@ pub async fn login(
         return Err(AppError::InvalidCredentials);
     }
 
-    
     if !state
         .rate_limiter
         .check_and_record(&format!("login:{}", ip), 20, 60)
@@ -593,7 +592,7 @@ pub async fn verify_mfa_login(
     jar: CookieJar,
     Json(req): Json<MfaVerifyRequest>,
 ) -> AppResult<impl IntoResponse> {
-        if !state
+    if !state
         .rate_limiter
         .check_and_record(&format!("mfa:{}", ip), 15, 60)
         .await
