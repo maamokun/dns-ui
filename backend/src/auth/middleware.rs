@@ -79,7 +79,7 @@ fn client_ip(parts: &Parts, trusted_proxies: &[IpNet]) -> String {
     let Some(peer) = parts
         .extensions
         .get::<ConnectInfo<SocketAddr>>()
-        .map(|ci| ci.0.ip())
+        .map(|ci| ci.0.ip().to_canonical())
     else {
         return "unknown".to_string();
     };
