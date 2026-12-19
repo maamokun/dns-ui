@@ -1,5 +1,5 @@
-import { useCallback, useEffect, useState } from 'react';
-import { createFileRoute, Link } from '@tanstack/react-router';
+import { useCallback, useEffect, useMemo, useState } from 'react';
+import { createFileRoute, Link, useNavigate } from '@tanstack/react-router';
 import {
   Alert,
   Badge,
@@ -12,22 +12,38 @@ import {
   Separator,
   Spinner,
   Table,
+  Tabs,
   Text,
   VStack,
 } from '@chakra-ui/react';
-import { Bell, Download, Plus, RefreshCw, Trash2, Upload } from 'lucide-react';
-import { apiFetch, ApiError, Zone, ZoneBindImportResponse } from '../api/client';
+import { Bell, Download, Layers, Plus, RefreshCw, Trash2, Upload } from 'lucide-react';
+import {
+  apiFetch,
+  ApiError,
+  TransferPolicyGroupDto,
+  TsigKey,
+  Zone,
+  ZoneBindImportResponse,
+} from '../api/client';
 import { useAuth } from '../context/AuthContext';
 import { CreateZoneModal } from '../components/CreateZoneModal';
 import { ZoneFileImportModal } from '../components/ZoneFileImportModal';
+import { TransferPolicyGroupsPanel } from '../components/TransferPolicyGroupsPanel';
 
 export const Route = createFileRoute('/zones/')({
+  validateSearch: (search: Record<string, unknown>): { tab?: 'zones' | 'groups' } => ({
+    tab: search.tab === 'groups' ? 'groups' : undefined,
+  }),
   component: ZonesPage,
 });
 
 function ZonesPage() {
+  const { tab: initialTab } = Route.useSearch();
+  const navigate = useNavigate();
   const { selectedServerId, session } = useAuth();
   const [zones, setZones] = useState<Zone[]>([]);
+  const [policyGroups, setPolicyGroups] = useState<TransferPolicyGroupDto[]>([]);
+  const [tsigKeys, setTsigKeys] = useState<TsigKey[]>([]);
   const [loading, setLoading] = useState(false);
   const [filter, setFilter] = useState('');
   const [kindFilter, setKindFilter] = useState('ALL');
@@ -36,6 +52,7 @@ function ZonesPage() {
   const [error, setError] = useState<string | null>(null);
   const [notice, setNotice] = useState<string | null>(null);
 
+  const activeTab = initialTab === 'groups' ? 'groups' : 'zones';
   const canWrite = session?.user.role === 'admin' || session?.user.role === 'operator';
 
   const loadZones = useCallback(async () => {
@@ -43,8 +60,16 @@ function ZonesPage() {
     setLoading(true);
     setError(null);
     try {
-      const list = await apiFetch<Zone[]>(`/servers/${selectedServerId}/zones`);
+      const [list, groups, tkeys] = await Promise.all([
+        apiFetch<Zone[]>(`/servers/${selectedServerId}/zones`),
+        apiFetch<TransferPolicyGroupDto[]>(
+          `/servers/${selectedServerId}/transfer-policy-groups`
+        ).catch(() => []),
+        apiFetch<TsigKey[]>(`/servers/${selectedServerId}/tsigkeys`).catch(() => []),
+      ]);
       setZones(list);
+      setPolicyGroups(groups);
+      setTsigKeys(tkeys);
     } catch (err) {
       setError(err instanceof ApiError ? err.message : 'ゾーン一覧の取得に失敗しました。');
     } finally {
@@ -55,6 +80,19 @@ function ZonesPage() {
   useEffect(() => {
     void loadZones();
   }, [loadZones]);
+
+  const groupsByZone = useMemo(() => {
+    const map = new Map<string, TransferPolicyGroupDto[]>();
+    for (const g of policyGroups) {
+      for (const zid of g.zone_ids) {
+        const key = zid.toLowerCase();
+        const arr = map.get(key) || [];
+        arr.push(g);
+        map.set(key, arr);
+      }
+    }
+    return map;
+  }, [policyGroups]);
 
   const handleCreateZone = async (payload: {
     name: string;
@@ -139,7 +177,7 @@ function ZonesPage() {
             ゾーン管理
           </Heading>
           <Text fontSize="sm" color="#64748B" mt="0.5">
-            権威ゾーンの一覧・作成・NOTIFY・AXFR Retrieve を管理します
+            権威ゾーンの一覧・作成・転送ポリシーグループ一括適用・NOTIFY を管理します
           </Text>
         </Box>
         <HStack gap="2" wrap="wrap">
@@ -171,155 +209,228 @@ function ZonesPage() {
         </HStack>
       </Flex>
 
-      <Separator borderColor="#E2E8F0" />
-
       {error && (
         <Alert.Root status="error">
           <Alert.Indicator />
-          <Alert.Title>{error}</Alert.Title>
+          <Alert.Title wordBreak="break-word">{error}</Alert.Title>
         </Alert.Root>
       )}
       {notice && (
         <Alert.Root status="success">
           <Alert.Indicator />
-          <Alert.Title>{notice}</Alert.Title>
+          <Alert.Title wordBreak="break-word">{notice}</Alert.Title>
         </Alert.Root>
       )}
 
-      <HStack gap="3" wrap="wrap" w="full">
-        <Input
-          id="zone-filter-input"
-          w={{ base: 'full', sm: '280px' }}
-          size="sm"
-          placeholder="ゾーン名で絞り込み..."
-          value={filter}
-          onChange={(e) => setFilter(e.target.value)}
-        />
-        <Box w={{ base: 'full', sm: '180px' }}>
-          <select
-            className="select-native"
-            style={{ height: '32px', fontSize: '13px' }}
-            value={kindFilter}
-            onChange={(e) => setKindFilter(e.target.value)}
-          >
-            <option value="ALL">すべての種別</option>
-            <option value="Master">Master (Primary)</option>
-            <option value="Native">Native</option>
-            <option value="Slave">Slave (Secondary)</option>
-            <option value="Producer">Producer (Catalog)</option>
-            <option value="Consumer">Consumer (Catalog)</option>
-          </select>
-        </Box>
-        <Text fontSize="xs" color="#64748B" ml={{ sm: 'auto' }} className="mono">
-          {filtered.length} / {zones.length} zones
-        </Text>
-      </HStack>
+      <Tabs.Root
+        value={activeTab}
+        onValueChange={(d) => {
+          void navigate({
+            to: '/zones',
+            search: d.value === 'groups' ? { tab: 'groups' } : {},
+            replace: true,
+          });
+        }}
+        variant="line"
+        w="full"
+        minW="0"
+      >
+        <Tabs.List
+          borderBottom="1px solid #E2E8F0"
+          overflowX="auto"
+          overflowY="hidden"
+          whiteSpace="nowrap"
+          flexWrap="nowrap"
+          w="full"
+          maxW="100%"
+        >
+          <Tabs.Trigger value="zones" flexShrink={0}>
+            ゾーン一覧 ({zones.length})
+          </Tabs.Trigger>
+          <Tabs.Trigger id="tab-transfer-policy-groups" value="groups" flexShrink={0}>
+            <HStack gap="1.5">
+              <Layers size={14} />
+              <Text>転送ポリシーグループ ({policyGroups.length})</Text>
+            </HStack>
+          </Tabs.Trigger>
+        </Tabs.List>
 
-      {loading ? (
-        <Spinner size="sm" color="#0F766E" />
-      ) : (
-        <Box overflowX="auto" w="full" maxW="100%">
-          <Table.Root size="sm" minW="640px">
-            <Table.Header>
-              <Table.Row>
-                <Table.ColumnHeader>ゾーン名</Table.ColumnHeader>
-                <Table.ColumnHeader>種別</Table.ColumnHeader>
-                <Table.ColumnHeader>SOA シリアル</Table.ColumnHeader>
-                <Table.ColumnHeader>Notified</Table.ColumnHeader>
-                <Table.ColumnHeader>DNSSEC</Table.ColumnHeader>
-                <Table.ColumnHeader>アカウント</Table.ColumnHeader>
-                <Table.ColumnHeader textAlign="right">アクション</Table.ColumnHeader>
-              </Table.Row>
-            </Table.Header>
-            <Table.Body>
-              {filtered.map((z) => (
-                <Table.Row key={z.id} _hover={{ bg: '#F8FAFC' }}>
-                  <Table.Cell className="mono" fontWeight="600">
-                    <Link
-                      to="/zones/$zoneId"
-                      params={{ zoneId: z.id }}
-                      style={{ color: '#0F766E' }}
-                    >
-                      {z.name}
-                    </Link>
-                  </Table.Cell>
-                  <Table.Cell>
-                    <Badge
-                      size="xs"
-                      colorPalette={
-                        z.kind === 'Master' ? 'teal' : z.kind === 'Slave' ? 'orange' : 'gray'
-                      }
-                    >
-                      {z.kind}
-                    </Badge>
-                  </Table.Cell>
-                  <Table.Cell className="mono" fontSize="xs">
-                    {z.serial}
-                  </Table.Cell>
-                  <Table.Cell className="mono" fontSize="xs" color="#64748B">
-                    {z.notified_serial || '—'}
-                  </Table.Cell>
-                  <Table.Cell>
-                    <Badge size="xs" colorPalette={z.dnssec ? 'green' : 'gray'}>
-                      {z.dnssec ? 'ON' : 'OFF'}
-                    </Badge>
-                  </Table.Cell>
-                  <Table.Cell fontSize="xs" color="#475569">
-                    {z.account || '—'}
-                  </Table.Cell>
-                  <Table.Cell textAlign="right">
-                    <HStack justify="flex-end" gap="1.5">
-                      <Link to="/zones/$zoneId" params={{ zoneId: z.id }}>
-                        <Button size="xs" variant="ghost" color="#0F766E">
-                          編集
-                        </Button>
-                      </Link>
-                      {canWrite && z.kind === 'Master' && (
-                        <Button
-                          size="xs"
-                          variant="ghost"
-                          title="セカンダリへ DNS NOTIFY を送信"
-                          onClick={() => handleNotify(z)}
-                        >
-                          <Bell size={13} />
-                        </Button>
+        <Box pt="5" w="full" minW="0">
+          <Tabs.Content value="zones">
+            <VStack align="stretch" gap="4" w="full" minW="0">
+              <HStack gap="3" wrap="wrap" w="full">
+                <Input
+                  id="zone-filter-input"
+                  w={{ base: 'full', sm: '280px' }}
+                  size="sm"
+                  placeholder="ゾーン名で絞り込み..."
+                  value={filter}
+                  onChange={(e) => setFilter(e.target.value)}
+                />
+                <Box w={{ base: 'full', sm: '180px' }}>
+                  <select
+                    className="select-native"
+                    style={{ height: '32px', fontSize: '13px' }}
+                    value={kindFilter}
+                    onChange={(e) => setKindFilter(e.target.value)}
+                  >
+                    <option value="ALL">すべての種別</option>
+                    <option value="Master">Master (Primary)</option>
+                    <option value="Native">Native</option>
+                    <option value="Slave">Slave (Secondary)</option>
+                    <option value="Producer">Producer (Catalog)</option>
+                    <option value="Consumer">Consumer (Catalog)</option>
+                  </select>
+                </Box>
+                <Text fontSize="xs" color="#64748B" ml={{ sm: 'auto' }} className="mono">
+                  {filtered.length} / {zones.length} zones
+                </Text>
+              </HStack>
+
+              {loading ? (
+                <Spinner size="sm" color="#0F766E" />
+              ) : (
+                <Box overflowX="auto" w="full" maxW="100%">
+                  <Table.Root size="sm" minW="680px">
+                    <Table.Header>
+                      <Table.Row>
+                        <Table.ColumnHeader>ゾーン名</Table.ColumnHeader>
+                        <Table.ColumnHeader>種別</Table.ColumnHeader>
+                        <Table.ColumnHeader>ポリシーグループ</Table.ColumnHeader>
+                        <Table.ColumnHeader>SOA シリアル</Table.ColumnHeader>
+                        <Table.ColumnHeader>Notified</Table.ColumnHeader>
+                        <Table.ColumnHeader>DNSSEC</Table.ColumnHeader>
+                        <Table.ColumnHeader textAlign="right">アクション</Table.ColumnHeader>
+                      </Table.Row>
+                    </Table.Header>
+                    <Table.Body>
+                      {filtered.map((z) => {
+                        const matchedGroups =
+                          groupsByZone.get((z.id || z.name).toLowerCase()) || [];
+                        return (
+                          <Table.Row key={z.id} _hover={{ bg: '#F8FAFC' }}>
+                            <Table.Cell className="mono" fontWeight="600">
+                              <Link
+                                to="/zones/$zoneId"
+                                params={{ zoneId: z.id }}
+                                style={{ color: '#0F766E' }}
+                              >
+                                {z.name}
+                              </Link>
+                            </Table.Cell>
+                            <Table.Cell>
+                              <Badge
+                                size="xs"
+                                colorPalette={
+                                  z.kind === 'Master'
+                                    ? 'teal'
+                                    : z.kind === 'Slave'
+                                      ? 'orange'
+                                      : 'gray'
+                                }
+                              >
+                                {z.kind}
+                              </Badge>
+                            </Table.Cell>
+                            <Table.Cell>
+                              {matchedGroups.length > 0 ? (
+                                <HStack gap="1" wrap="wrap">
+                                  {matchedGroups.map((g) => (
+                                    <Badge key={g.id} size="xs" colorPalette="blue" variant="subtle">
+                                      {g.name}
+                                    </Badge>
+                                  ))}
+                                </HStack>
+                              ) : (
+                                <Text fontSize="xs" color="#94A3B8">
+                                  —
+                                </Text>
+                              )}
+                            </Table.Cell>
+                            <Table.Cell className="mono" fontSize="xs">
+                              {z.serial}
+                            </Table.Cell>
+                            <Table.Cell className="mono" fontSize="xs" color="#64748B">
+                              {z.notified_serial || '—'}
+                            </Table.Cell>
+                            <Table.Cell>
+                              <Badge size="xs" colorPalette={z.dnssec ? 'green' : 'gray'}>
+                                {z.dnssec ? 'ON' : 'OFF'}
+                              </Badge>
+                            </Table.Cell>
+                            <Table.Cell textAlign="right">
+                              <HStack justify="flex-end" gap="1.5">
+                                <Link to="/zones/$zoneId" params={{ zoneId: z.id }}>
+                                  <Button size="xs" variant="ghost" color="#0F766E">
+                                    編集
+                                  </Button>
+                                </Link>
+                                {canWrite && z.kind === 'Master' && (
+                                  <Button
+                                    size="xs"
+                                    variant="ghost"
+                                    title="セカンダリへ DNS NOTIFY を送信"
+                                    onClick={() => handleNotify(z)}
+                                  >
+                                    <Bell size={13} />
+                                  </Button>
+                                )}
+                                {canWrite && z.kind === 'Slave' && (
+                                  <Button
+                                    size="xs"
+                                    variant="ghost"
+                                    title="プライマリから AXFR Retrieve"
+                                    onClick={() => handleAxfrRetrieve(z)}
+                                  >
+                                    <Download size={13} />
+                                  </Button>
+                                )}
+                                {canWrite && (
+                                  <Button
+                                    size="xs"
+                                    variant="ghost"
+                                    colorPalette="red"
+                                    title="ゾーン削除 (要再認証)"
+                                    onClick={() => handleDeleteZone(z)}
+                                  >
+                                    <Trash2 size={13} />
+                                  </Button>
+                                )}
+                              </HStack>
+                            </Table.Cell>
+                          </Table.Row>
+                        );
+                      })}
+                      {filtered.length === 0 && (
+                        <Table.Row>
+                          <Table.Cell colSpan={7} textAlign="center" py="8" color="#64748B">
+                            該当するゾーンがありません。
+                          </Table.Cell>
+                        </Table.Row>
                       )}
-                      {canWrite && z.kind === 'Slave' && (
-                        <Button
-                          size="xs"
-                          variant="ghost"
-                          title="プライマリから AXFR Retrieve"
-                          onClick={() => handleAxfrRetrieve(z)}
-                        >
-                          <Download size={13} />
-                        </Button>
-                      )}
-                      {canWrite && (
-                        <Button
-                          size="xs"
-                          variant="ghost"
-                          colorPalette="red"
-                          title="ゾーン削除 (要再認証)"
-                          onClick={() => handleDeleteZone(z)}
-                        >
-                          <Trash2 size={13} />
-                        </Button>
-                      )}
-                    </HStack>
-                  </Table.Cell>
-                </Table.Row>
-              ))}
-              {filtered.length === 0 && (
-                <Table.Row>
-                  <Table.Cell colSpan={7} textAlign="center" py="8" color="#64748B">
-                    該当するゾーンがありません。
-                  </Table.Cell>
-                </Table.Row>
+                    </Table.Body>
+                  </Table.Root>
+                </Box>
               )}
-            </Table.Body>
-          </Table.Root>
+            </VStack>
+          </Tabs.Content>
+
+          <Tabs.Content value="groups" w="full">
+            {selectedServerId && (
+              <TransferPolicyGroupsPanel
+                serverId={selectedServerId}
+                groups={policyGroups}
+                zones={zones}
+                tsigKeys={tsigKeys}
+                canWrite={canWrite}
+                onChanged={loadZones}
+              />
+            )}
+          </Tabs.Content>
         </Box>
-      )}
+      </Tabs.Root>
+
+      <Separator borderColor="transparent" />
 
       <CreateZoneModal
         open={createOpen}

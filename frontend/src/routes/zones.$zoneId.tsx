@@ -26,6 +26,7 @@ import {
   Download,
   Edit3,
   Info,
+  Layers,
   Plus,
   RefreshCw,
   Save,
@@ -33,12 +34,15 @@ import {
   Trash2,
   Upload,
   Wrench,
+  X,
 } from 'lucide-react';
 import {
   apiFetch,
   ApiError,
   Cryptokey,
   RRSet,
+  TransferPolicyApplyResult,
+  TransferPolicyGroupDto,
   TsigKey,
   Zone,
   ZoneBindImportResponse,
@@ -62,6 +66,9 @@ function ZoneDetailPage() {
   const [metadataError, setMetadataError] = useState<string | null>(null);
   const [cryptokeys, setCryptokeys] = useState<Cryptokey[]>([]);
   const [tsigKeys, setTsigKeys] = useState<TsigKey[]>([]);
+  const [policyGroups, setPolicyGroups] = useState<TransferPolicyGroupDto[]>([]);
+  const [selectedGroupId, setSelectedGroupId] = useState('');
+  const [applyingGroup, setApplyingGroup] = useState(false);
   const [bindExport, setBindExport] = useState<string>('');
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
@@ -97,7 +104,7 @@ function ZoneDetailPage() {
     setMetadataError(null);
     try {
       const encZone = encodeURIComponent(zoneId);
-      const [z, metaRes, ckeys, tkeys, exp] = await Promise.all([
+      const [z, metaRes, ckeys, tkeys, groups, exp] = await Promise.all([
         apiFetch<Zone>(`/servers/${selectedServerId}/zones/${encZone}`),
         apiFetch<ZoneMetadata[]>(`/servers/${selectedServerId}/zones/${encZone}/metadata`)
           .then((data) => ({ data, err: null as string | null }))
@@ -109,6 +116,9 @@ function ZoneDetailPage() {
           () => []
         ),
         apiFetch<TsigKey[]>(`/servers/${selectedServerId}/tsigkeys`).catch(() => []),
+        apiFetch<TransferPolicyGroupDto[]>(
+          `/servers/${selectedServerId}/transfer-policy-groups`
+        ).catch(() => []),
         apiFetch<{ zone: string }>(`/servers/${selectedServerId}/zones/${encZone}/export`).catch(
           () => ({ zone: '' })
         ),
@@ -118,6 +128,7 @@ function ZoneDetailPage() {
       setMetadataError(metaRes.err);
       setCryptokeys(ckeys);
       setTsigKeys(tkeys);
+      setPolicyGroups(groups);
       setBindExport(exp.zone);
 
       const getMeta = (k: string) => metaRes.data.find((m) => m.kind === k)?.metadata ?? [];
@@ -149,6 +160,53 @@ function ZoneDetailPage() {
   useEffect(() => {
     void loadAll();
   }, [loadAll]);
+
+  const handleApplyPolicyGroup = async () => {
+    if (!selectedServerId || !selectedGroupId || !zone) return;
+    setApplyingGroup(true);
+    setError(null);
+    setNotice(null);
+    try {
+      const res = await apiFetch<TransferPolicyApplyResult>(
+        `/servers/${selectedServerId}/transfer-policy-groups/${selectedGroupId}/apply`,
+        {
+          method: 'POST',
+          body: JSON.stringify({
+            zone_ids: [zone.id || zone.name],
+            add_to_group: true,
+          }),
+        }
+      );
+      if (res.failed > 0) {
+        const firstErr = res.results.find((r) => !r.ok)?.error || '適用に失敗しました。';
+        setError(`グループ "${res.group_name}" の適用に失敗しました: ${firstErr}`);
+      } else {
+        setNotice(`グループ "${res.group_name}" に所属させ、転送ポリシーを反映しました。`);
+        setSelectedGroupId('');
+      }
+      await loadAll();
+    } catch (err) {
+      setError(err instanceof ApiError ? err.message : 'グループの適用に失敗しました。');
+    } finally {
+      setApplyingGroup(false);
+    }
+  };
+
+  const handleLeavePolicyGroup = async (group: TransferPolicyGroupDto) => {
+    if (!selectedServerId || !zone) return;
+    setError(null);
+    setNotice(null);
+    try {
+      await apiFetch(
+        `/servers/${selectedServerId}/transfer-policy-groups/${group.id}/zones/${encodeURIComponent(zone.id || zone.name)}`,
+        { method: 'DELETE' }
+      );
+      setNotice(`グループ "${group.name}" からの所属を解除しました（現在のゾーン設定は維持されます）。`);
+      await loadAll();
+    } catch (err) {
+      setError(err instanceof ApiError ? err.message : 'グループ所属の解除に失敗しました。');
+    }
+  };
 
   const handleSaveRRSet = async (rrset: RRSet) => {
     await apiFetch(
@@ -680,6 +738,128 @@ function ZoneDetailPage() {
                   <Alert.Title>メタデータ取得警告: {metadataError}</Alert.Title>
                 </Alert.Root>
               )}
+
+              {/* Transfer Policy Group Linkage Bar */}
+              {(() => {
+                const currentZoneKey = (zone?.id || zoneId).toLowerCase();
+                const expectedRole = isSecondary ? 'secondary' : 'primary';
+                const memberGroups = policyGroups.filter((g) =>
+                  g.zone_ids.some((z) => z.toLowerCase() === currentZoneKey)
+                );
+                const compatibleGroups = policyGroups.filter((g) => g.zone_role === expectedRole);
+                return (
+                  <Box
+                    py="3"
+                    px="4"
+                    bg="#F8FAFC"
+                    border="1px solid #E2E8F0"
+                    borderRadius="6px"
+                    w="full"
+                    minW="0"
+                  >
+                    <Flex
+                      justify="space-between"
+                      align={{ base: 'flex-start', md: 'center' }}
+                      direction={{ base: 'column', md: 'row' }}
+                      gap="2.5"
+                    >
+                      <VStack align="start" gap="1.5" minW="0">
+                        <HStack gap="2" wrap="wrap">
+                          <Layers size={14} color="#0F766E" />
+                          <Text fontSize="xs" fontWeight="700" color="#0F172A">
+                            転送ポリシーグループ
+                          </Text>
+                          {memberGroups.length === 0 ? (
+                            <Badge size="xs" colorPalette="gray">
+                              未所属
+                            </Badge>
+                          ) : (
+                            memberGroups.map((g) => (
+                              <HStack
+                                key={g.id}
+                                gap="1"
+                                px="2"
+                                py="0.5"
+                                bg="#E6F4F1"
+                                color="#0F766E"
+                                borderRadius="4px"
+                                fontSize="xs"
+                                fontWeight="600"
+                              >
+                                <Text>{g.name}</Text>
+                                {canWrite && (
+                                  <button
+                                    type="button"
+                                    onClick={() => void handleLeavePolicyGroup(g)}
+                                    title="グループから外す"
+                                    style={{
+                                      display: 'inline-flex',
+                                      alignItems: 'center',
+                                      cursor: 'pointer',
+                                      background: 'none',
+                                      border: 'none',
+                                      padding: 0,
+                                      color: '#0F766E',
+                                    }}
+                                  >
+                                    <X size={12} />
+                                  </button>
+                                )}
+                              </HStack>
+                            ))
+                          )}
+                        </HStack>
+                        <Text fontSize="11px" color="#64748B">
+                          グループを使うと複数ゾーンの転送ポリシーを一括更新できます。
+                        </Text>
+                      </VStack>
+
+                      <HStack gap="2" wrap="wrap" w={{ base: 'full', md: 'auto' }}>
+                        {canWrite && compatibleGroups.length > 0 && (
+                          <>
+                            <Box w={{ base: 'full', sm: '210px' }}>
+                              <select
+                                id="zone-policy-group-select"
+                                className="select-native"
+                                style={{ height: '32px', fontSize: '12px' }}
+                                value={selectedGroupId}
+                                onChange={(e) => setSelectedGroupId(e.target.value)}
+                              >
+                                <option value="">グループを選択...</option>
+                                {compatibleGroups.map((g) => (
+                                  <option key={g.id} value={g.id}>
+                                    {g.name} ({g.zone_ids.length} zones)
+                                  </option>
+                                ))}
+                              </select>
+                            </Box>
+                            <Button
+                              id="zone-apply-policy-group-btn"
+                              type="button"
+                              size="xs"
+                              bg="#0F766E"
+                              color="white"
+                              _hover={{ bg: '#115E59' }}
+                              disabled={!selectedGroupId}
+                              loading={applyingGroup}
+                              onClick={() => void handleApplyPolicyGroup()}
+                            >
+                              所属して適用
+                            </Button>
+                          </>
+                        )}
+                        <Link
+                          to="/zones"
+                          search={{ tab: 'groups' }}
+                          style={{ fontSize: '12px', color: '#0F766E', fontWeight: 600 }}
+                        >
+                          グループ管理 →
+                        </Link>
+                      </HStack>
+                    </Flex>
+                  </Box>
+                );
+              })()}
 
               {isSecondary ? (
                 <>

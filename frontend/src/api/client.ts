@@ -326,3 +326,40 @@ export interface ZoneBindImportResponse {
   imported_records: number;
   warnings: string[];
 }
+
+export interface TransferPolicyGroupDto {
+  id: string;
+  server_id: string;
+  name: string;
+  description: string;
+  zone_role: 'primary' | 'secondary';
+  allow_axfr_from: string[];
+  master_tsig_key_ids: string[];
+  also_notify: string[];
+  ixfr_enabled: boolean;
+  slave_tsig_key_id: string;
+  axfr_source: string;
+  zone_ids: string[];
+  created_at: string;
+  updated_at: string;
+}
+
+export interface ZoneApplyOutcome {
+  zone_id: string;
+  ok: boolean;
+  error?: string;
+}
+
+export interface TransferPolicyApplyResult {
+  group_id: string;
+  group_name: string;
+  total: number;
+  succeeded: number;
+  failed: number;
+  results: ZoneApplyOutcome[];
+}
+
+export interface TransferPolicyGroupMutationResponse {
+  group: TransferPolicyGroupDto;
+  apply_result?: TransferPolicyApplyResult;
+}

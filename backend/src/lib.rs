@@ -153,6 +153,25 @@ pub fn build_router(state: AppState) -> Router {
             "/servers/{server_id}/tsigkeys/{key_id}",
             get(pdns::handlers::get_tsigkey).delete(pdns::handlers::delete_tsigkey),
         )
+        // Transfer Policy Groups (bulk PowerDNS v5.1.x AXFR/IXFR/NOTIFY/TSIG management)
+        .route(
+            "/servers/{server_id}/transfer-policy-groups",
+            get(pdns::policy_groups::list_transfer_policy_groups)
+                .post(pdns::policy_groups::create_transfer_policy_group),
+        )
+        .route(
+            "/servers/{server_id}/transfer-policy-groups/{group_id}",
+            put(pdns::policy_groups::update_transfer_policy_group)
+                .delete(pdns::policy_groups::delete_transfer_policy_group),
+        )
+        .route(
+            "/servers/{server_id}/transfer-policy-groups/{group_id}/apply",
+            post(pdns::policy_groups::apply_transfer_policy_group),
+        )
+        .route(
+            "/servers/{server_id}/transfer-policy-groups/{group_id}/zones/{zone_id}",
+            delete(pdns::policy_groups::remove_zone_from_transfer_policy_group),
+        )
         // AXFR / IXFR Zone Transfers
         .route("/transfers/axfr", post(dns_transfer::handlers::run_axfr))
         .route("/transfers/ixfr", post(dns_transfer::handlers::run_ixfr))

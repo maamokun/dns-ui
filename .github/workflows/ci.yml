@@ -46,7 +46,8 @@ jobs:
           import pathlib, sqlite3
           pathlib.Path("backend/data").mkdir(parents=True, exist_ok=True)
           con = sqlite3.connect("backend/data/pdns_client.db")
-          con.executescript(pathlib.Path("backend/migrations/20261217000001_initial.sql").read_text(encoding="utf-8"))
+          for sql_file in sorted(pathlib.Path("backend/migrations").glob("*.sql")):
+              con.executescript(sql_file.read_text(encoding="utf-8"))
           con.close()
           PY
 
